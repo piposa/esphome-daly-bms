@@ -9,33 +9,65 @@
 #define ADDR_STR(x) (x).c_str()
 #endif
 
-namespace esphome {
-namespace daly_bms_ble {
+namespace esphome::daly_bms_ble {
 
 static const char *const TAG = "daly_bms_ble";
+static const uint8_t MAX_NO_RESPONSE_COUNT = 10;
 
 static const uint16_t DALY_BMS_SERVICE_UUID = 0xFFF0;
 static const uint16_t DALY_BMS_NOTIFY_CHARACTERISTIC_UUID = 0xFFF1;
 static const uint16_t DALY_BMS_CONTROL_CHARACTERISTIC_UUID = 0xFFF2;
 
 static const uint8_t DALY_FRAME_START = 0xD2;
+static const uint8_t DALY_FRAME_START_P81_REQ = 0x81;
+static const uint8_t DALY_FRAME_START_P81_RESP = 0x51;
+
+static const uint8_t DALY_PROTOCOL_D2 = 0xD2;
+static const uint8_t DALY_PROTOCOL_P81 = 0x81;
 static const uint8_t DALY_FRAME_START2 = 0x03;
 
 static const uint8_t DALY_FUNCTION_READ = 0x03;
 static const uint8_t DALY_FUNCTION_WRITE = 0x06;
 
-static const uint16_t DALY_COMMAND_REQ_STATUS_START = 0;
+static const uint16_t DALY_COMMAND_REQ_STATUS_START = 0x0000;
+static const uint16_t DALY_COMMAND_REQ_SETTINGS_START = 0x0080;
+static const uint16_t DALY_COMMAND_REQ_VERSION_START = 0x00A9;
+static const uint16_t DALY_COMMAND_REQ_PASSWORD = 0x00C9;
+static const uint16_t DALY_COMMAND_REQ_BALANCER_SWITCH = 0x00CF;
 
 static const uint8_t DALY_FRAME_LEN_STATUS_80_REGISTERS = 80 * 2;
 static const uint8_t DALY_FRAME_LEN_STATUS_62_REGISTERS = 62 * 2;
-static const uint8_t DALY_FRAME_LEN_SETTINGS = 82;
-static const uint8_t DALY_FRAME_LEN_VERSIONS = 64;
-static const uint8_t DALY_FRAME_LEN_PASSWORD = 6;
+static const uint8_t DALY_FRAME_LEN_SETTINGS = 41 * 2;
+static const uint8_t DALY_FRAME_LEN_VERSIONS = 32 * 2;
+static const uint8_t DALY_FRAME_LEN_PASSWORD = 3 * 2;
+static const uint8_t DALY_FRAME_LEN_BALANCER_SWITCH = 1 * 2;
 
-static const uint8_t MAX_RESPONSE_SIZE = 165;
+// DL (0x81) protocol command start addresses
+static const uint16_t DALY_COMMAND_REQ_P81_CELLS_START = 0x0000;
+static const uint16_t DALY_COMMAND_REQ_P81_STATUS_START = 0x0041;
+static const uint16_t DALY_COMMAND_REQ_P81_ALARMS_START = 0x00A4;
+static const uint16_t DALY_COMMAND_REQ_P81_VERSION_START = 0x0178;
+static const uint16_t DALY_COMMAND_REQ_P81_SETTINGS1_START = 0x0100;
+static const uint16_t DALY_COMMAND_REQ_P81_SETTINGS2_START = 0x0151;
+static const uint16_t DALY_COMMAND_REQ_P81_SETTINGS3_START = 0x01C3;
+static const uint16_t DALY_COMMAND_REQ_P81_SETTINGS4_START = 0x0220;
+static const uint16_t DALY_COMMAND_REQ_P81_SETTINGS5_START = 0x024B;
+
+// DL (0x81) protocol frame data lengths (frame[2] = register count * 2)
+static const uint8_t DALY_FRAME_LEN_P81_CELLS = 64 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_STATUS = 62 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_ALARMS = 10 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_VERSION = 74 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_SETTINGS1 = 81 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_SETTINGS2 = 39 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_SETTINGS3 = 80 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_SETTINGS4 = 11 * 2;
+static const uint8_t DALY_FRAME_LEN_P81_SETTINGS5 = 2 * 2;
+
+static const uint8_t MAX_RESPONSE_SIZE = 170;
 
 static const uint8_t ERRORS_SIZE = 64;
-static const char *const ERRORS[ERRORS_SIZE] = {
+static constexpr const char *const ERRORS[ERRORS_SIZE] = {
     // Register 0x3D, Byte 0
     // Reserved but unused
     "",
@@ -103,6 +135,7 @@ static const char *const ERRORS[ERRORS_SIZE] = {
     "Critical: Cell voltage too high",
     "Warning: Cell voltage too low",
     "Critical: Cell voltage too low",
+    "Warning: Total voltage too high",
     "Critical: Total voltage too high",
     "Warning: Total voltage too low",
     "Critical: Total voltage too low",
@@ -118,6 +151,71 @@ static const char *const ERRORS[ERRORS_SIZE] = {
     "Critical: Discharging temperature too low",
 };
 
+static void log_frame_hex(const char *tag, const char *label, const std::vector<uint8_t> &data) {
+  constexpr size_t chunk = 96;
+  ESP_LOGI(tag, "%s (%zu bytes):", label, data.size());
+  for (size_t i = 0; i < data.size(); i += chunk) {
+    ESP_LOGI(tag, "  +%03zu: %s", i,
+             format_hex_pretty(data.data() + i, std::min(chunk, data.size() - i)).c_str());  // NOLINT
+  }
+}
+
+std::array<uint8_t, 8> DalyBmsBle::build_frame_(uint8_t function, uint16_t address, uint16_t value) const {
+  std::array<uint8_t, 8> frame;
+  frame[0] = this->protocol_version_ == DALY_PROTOCOL_P81 ? DALY_FRAME_START_P81_REQ : DALY_FRAME_START;
+  frame[1] = function;
+  frame[2] = address >> 8;
+  frame[3] = address >> 0;
+  frame[4] = value >> 8;
+  frame[5] = value >> 0;
+  auto crc = crc16(frame.data(), 6);
+  frame[6] = crc >> 0;
+  frame[7] = crc >> 8;
+  return frame;
+}
+
+void DalyBmsBle::queue_command_(uint8_t function, uint16_t address, uint16_t value) {
+  if (!this->queue_.enqueue(function, address, value))
+    ESP_LOGW(TAG, "Command queue full, dropping: func=0x%02X addr=0x%04X val=0x%04X", function, address, value);
+}
+
+void DalyBmsBle::advance_command_queue_() {
+  this->queue_.advance();
+  this->send_next_command_();
+}
+
+void DalyBmsBle::send_command(uint8_t function, uint16_t address, uint16_t value) {
+  this->queue_command_(function, address, value);
+  this->send_next_command_();
+}
+
+#ifdef USE_ESP32
+void DalyBmsBle::send_next_command_() {
+  if (this->queue_.pending() || this->node_state != espbt::ClientState::ESTABLISHED || this->queue_.empty())
+    return;
+  auto &cmd = this->queue_.front();
+
+  auto frame = this->build_frame_(cmd.function, cmd.address, cmd.value);
+  ESP_LOGD(TAG, "Send command (handle 0x%02X): %s", this->char_command_handle_,
+           format_hex_pretty(frame.data(), frame.size()).c_str());  // NOLINT
+
+  auto status =
+      esp_ble_gattc_write_char(this->parent_->get_gattc_if(), this->parent_->get_conn_id(), this->char_command_handle_,
+                               frame.size(), frame.data(), ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE);
+
+  if (status) {
+    ESP_LOGW(TAG, "[%s] esp_ble_gattc_write_char failed, status=%d", ADDR_STR(this->parent_->address_str()), status);
+    this->queue_.advance();
+    return;
+  }
+
+  this->queue_.mark_pending(millis());
+}
+#else
+void DalyBmsBle::send_next_command_() {}
+#endif
+
+#ifdef USE_ESP32
 void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                                      esp_ble_gattc_cb_param_t *param) {
   switch (event) {
@@ -127,7 +225,7 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
     case ESP_GATTC_DISCONNECT_EVT: {
       this->node_state = espbt::ClientState::IDLE;
 
-      // this->publish_state_(this->voltage_sensor_, NAN);
+      this->queue_.reset();
 
       if (this->char_notify_handle_ != 0) {
         auto status = esp_ble_gattc_unregister_for_notify(this->parent()->get_gattc_if(),
@@ -168,8 +266,7 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
     }
     case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
       this->node_state = espbt::ClientState::ESTABLISHED;
-
-      this->send_command(DALY_FUNCTION_READ, DALY_COMMAND_REQ_STATUS_START, this->status_registers_);
+      this->update();
       break;
     }
     case ESP_GATTC_NOTIFY_EVT: {
@@ -185,20 +282,53 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       break;
   }
 }
+#endif  // USE_ESP32
+
+void DalyBmsBle::loop() {
+  if (this->queue_.timed_out(millis())) {
+    ESP_LOGW(TAG, "Command timeout, advancing queue");
+    this->advance_command_queue_();
+  }
+}
 
 void DalyBmsBle::update() {
+  this->track_online_status_();
+#ifdef USE_ESP32
   if (this->node_state != espbt::ClientState::ESTABLISHED) {
     ESP_LOGW(TAG, "[%s] Not connected", ADDR_STR(this->parent_->address_str()));
     return;
   }
 
-  this->send_command(DALY_FUNCTION_READ, DALY_COMMAND_REQ_STATUS_START, this->status_registers_);
+  if (this->protocol_version_ == DALY_PROTOCOL_P81) {
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_CELLS_START, DALY_FRAME_LEN_P81_CELLS / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_STATUS_START, DALY_FRAME_LEN_P81_STATUS / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_ALARMS_START, DALY_FRAME_LEN_P81_ALARMS / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_VERSION_START, DALY_FRAME_LEN_P81_VERSION / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_SETTINGS1_START, DALY_FRAME_LEN_P81_SETTINGS1 / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_SETTINGS2_START, DALY_FRAME_LEN_P81_SETTINGS2 / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_SETTINGS3_START, DALY_FRAME_LEN_P81_SETTINGS3 / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_SETTINGS4_START, DALY_FRAME_LEN_P81_SETTINGS4 / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_P81_SETTINGS5_START, DALY_FRAME_LEN_P81_SETTINGS5 / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_BALANCER_SWITCH, DALY_FRAME_LEN_BALANCER_SWITCH / 2);
+  } else {
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_STATUS_START, this->status_registers_);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_SETTINGS_START, DALY_FRAME_LEN_SETTINGS / 2);
+    this->queue_command_(DALY_FUNCTION_READ, DALY_COMMAND_REQ_BALANCER_SWITCH, DALY_FRAME_LEN_BALANCER_SWITCH / 2);
+  }
+  this->send_next_command_();
+#endif
 }
 
 void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
-  if (data[0] != DALY_FRAME_START || data.size() > MAX_RESPONSE_SIZE) {
-    ESP_LOGW(TAG, "Invalid response received (%d bytes): %s", data.size(),
-             format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+  const uint8_t expected_start =
+      this->protocol_version_ == DALY_PROTOCOL_P81 ? DALY_FRAME_START_P81_RESP : DALY_FRAME_START;
+  if (data[0] != expected_start || data.size() > MAX_RESPONSE_SIZE) {
+    constexpr size_t chunk = 96;
+    ESP_LOGW(TAG, "Invalid response received (%zu bytes):", data.size());
+    for (size_t i = 0; i < data.size(); i += chunk) {
+      ESP_LOGW(TAG, "  +%03zu: %s", i,
+               format_hex_pretty(data.data() + i, std::min(chunk, data.size() - i)).c_str());  // NOLINT
+    }
     return;
   }
 
@@ -209,6 +339,10 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
     ESP_LOGW(TAG, "CRC check failed! 0x%04X != 0x%04X", computed_crc, remote_crc);
     return;
   }
+
+  uint16_t cmd_address = this->queue_.empty() ? 0xFFFF : this->queue_.front().address;
+  this->advance_command_queue_();
+  this->reset_online_status_tracker_();
 
   if (data[1] == DALY_FUNCTION_WRITE) {
     ESP_LOGD(TAG, "Write register acknowledged (reg=0x%02X%02X, value=0x%02X%02X)", data[2], data[3], data[4], data[5]);
@@ -221,24 +355,63 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
     return;
   }
 
-  uint8_t frame_type = data[2];  // data length
+  if (this->protocol_version_ == DALY_PROTOCOL_P81) {
+    switch (cmd_address) {
+      case DALY_COMMAND_REQ_P81_CELLS_START:
+        this->decode_p81_cells_data_(data);
+        break;
+      case DALY_COMMAND_REQ_P81_STATUS_START:
+        this->decode_p81_status_data_(data);
+        break;
+      case DALY_COMMAND_REQ_P81_ALARMS_START:
+        log_frame_hex(TAG, "[P81] Alarm registers 0x00A4-0x00AD", data);
+        break;
+      case DALY_COMMAND_REQ_P81_VERSION_START:
+        this->decode_p81_version_data_(data);
+        break;
+      case DALY_COMMAND_REQ_P81_SETTINGS1_START:
+        log_frame_hex(TAG, "[P81] Settings registers 0x0100-0x0150", data);
+        break;
+      case DALY_COMMAND_REQ_P81_SETTINGS2_START:
+        log_frame_hex(TAG, "[P81] Settings registers 0x0151-0x0177", data);
+        break;
+      case DALY_COMMAND_REQ_P81_SETTINGS3_START:
+        log_frame_hex(TAG, "[P81] Settings registers 0x01C3-0x0212", data);
+        break;
+      case DALY_COMMAND_REQ_P81_SETTINGS4_START:
+        log_frame_hex(TAG, "[P81] Settings registers 0x0220-0x022A", data);
+        break;
+      case DALY_COMMAND_REQ_P81_SETTINGS5_START:
+        log_frame_hex(TAG, "[P81] Settings registers 0x024B-0x024C", data);
+        break;
+      case DALY_COMMAND_REQ_BALANCER_SWITCH:
+        this->decode_balancer_switch_data_(data);
+        break;
+      default:
+        ESP_LOGW(TAG, "[P81] Unhandled response (addr=0x%04X, len=%zu): %s", cmd_address, data.size(),
+                 format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+    }
+    return;
+  }
 
-  switch (frame_type) {
-    case DALY_FRAME_LEN_STATUS_80_REGISTERS:
-    case DALY_FRAME_LEN_STATUS_62_REGISTERS:
+  switch (cmd_address) {
+    case DALY_COMMAND_REQ_STATUS_START:
       this->decode_status_data_(data);
       break;
-    case DALY_FRAME_LEN_SETTINGS:
+    case DALY_COMMAND_REQ_SETTINGS_START:
       this->decode_settings_data_(data);
       break;
-    case DALY_FRAME_LEN_VERSIONS:
+    case DALY_COMMAND_REQ_VERSION_START:
       this->decode_version_data_(data);
       break;
-    case DALY_FRAME_LEN_PASSWORD:
+    case DALY_COMMAND_REQ_PASSWORD:
       this->decode_password_data_(data);
       break;
+    case DALY_COMMAND_REQ_BALANCER_SWITCH:
+      this->decode_balancer_switch_data_(data);
+      break;
     default:
-      ESP_LOGW(TAG, "Unhandled response received (frame_type 0x%02X): %s", frame_type,
+      ESP_LOGW(TAG, "Unhandled response received (addr=0x%04X, len=%zu): %s", cmd_address, data.size(),
                format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
   }
 }
@@ -254,7 +427,11 @@ void DalyBmsBle::decode_status_data_(const std::vector<uint8_t> &data) {
     return (uint64_t(daly_get_32bit(i + 0)) << 32) | (uint64_t(daly_get_32bit(i + 4)) << 0);
   };
 
-  ESP_LOGI(TAG, "Status frame received (%d bytes)", data.size());
+  if (data.size() != DALY_FRAME_LEN_STATUS_62_REGISTERS + 5 && data.size() != DALY_FRAME_LEN_STATUS_80_REGISTERS + 5) {
+    ESP_LOGW(TAG, "decode_status_data_: unexpected frame size %zu", data.size());
+    return;
+  }
+  ESP_LOGI(TAG, "Status frame received (%zu bytes)", data.size());
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), 100).c_str());                      // NOLINT
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front() + 100, data.size() - 100).c_str());  // NOLINT
 
@@ -436,6 +613,10 @@ void DalyBmsBle::decode_settings_data_(const std::vector<uint8_t> &data) {
     return (uint16_t(data[i + 0]) << 8) | (uint16_t(data[i + 1]) << 0);
   };
 
+  if (data.size() != DALY_FRAME_LEN_SETTINGS + 5) {
+    ESP_LOGW(TAG, "decode_settings_data_: unexpected frame size %zu", data.size());
+    return;
+  }
   ESP_LOGI(TAG, "Settings frame received");
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
 
@@ -567,15 +748,35 @@ void DalyBmsBle::decode_settings_data_(const std::vector<uint8_t> &data) {
 
   //  81   2  0x02 0xA8   0xA7    SOC settings (68.0)                                     %          0.1
   ESP_LOGI(TAG, "SOC settings: %.1f %%", daly_get_16bit(81) * 0.1f);
-  this->publish_state_(this->state_of_charge_setting_number_, daly_get_16bit(81) * 0.1f);
 
   //  83   2  0x00 0x57   0xA8    MOS temperature protection alarm (7)                    °C         1
   ESP_LOGI(TAG, "MOS temperature protection alarm: %d °C", daly_get_16bit(83) - 40);
 
   //  85   2  0x7F 0x8B   CRC
+
+  for (auto &[address, sn] : this->settings_numbers_) {
+    uint16_t raw = daly_get_16bit(3 + (address - 0x0080) * 2);
+    this->publish_state_(sn.number, (raw - sn.offset) / sn.factor);
+  }
+}
+
+void DalyBmsBle::decode_balancer_switch_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_BALANCER_SWITCH + 5) {
+    ESP_LOGW(TAG, "decode_balancer_switch_data_: unexpected frame size %zu", data.size());
+    return;
+  }
+  // Frame layout: D2 03 02 [val_hi] [val_lo] [crc_lo] [crc_hi]
+  // Byte 3–4: register 0x00CF  (0: off, 1: on)
+  bool state = (data[3] << 8 | data[4]) != 0;
+  ESP_LOGI(TAG, "Balancer switch: %s", ONOFF(state));
+  this->publish_state_(this->balancer_switch_, state);
 }
 
 void DalyBmsBle::decode_version_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_VERSIONS + 5) {
+    ESP_LOGW(TAG, "decode_version_data_: unexpected frame size %zu", data.size());
+    return;
+  }
   ESP_LOGI(TAG, "Software/hardware version frame received");
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
 
@@ -589,18 +790,28 @@ void DalyBmsBle::decode_version_data_(const std::vector<uint8_t> &data) {
   //          0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   //          0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   //          0x00 0x00            Software version
-  ESP_LOGI(TAG, "Software version: %s", std::string(data.begin() + 3, data.begin() + 3 + 32).c_str());
+  auto sw_begin = data.begin() + 3;
+  auto software_version = std::string(sw_begin, std::find(sw_begin, sw_begin + 32, '\0'));
+  ESP_LOGI(TAG, "Software version: %s", software_version.c_str());
+  this->publish_state_(this->software_version_text_sensor_, software_version);
 
   //  35  32  0x42 0x4D 0x53 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   //          0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   //          0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   //          0x00 0x00            Hardware version
-  ESP_LOGI(TAG, "Hardware version: %s", std::string(data.begin() + 35, data.begin() + 35 + 32).c_str());
+  auto hw_begin = data.begin() + 35;
+  auto hardware_version = std::string(hw_begin, std::find(hw_begin, hw_begin + 32, '\0'));
+  ESP_LOGI(TAG, "Hardware version: %s", hardware_version.c_str());
+  this->publish_state_(this->hardware_version_text_sensor_, hardware_version);
 
   //  67   2  0x65 0x13            CRC
 }
 
 void DalyBmsBle::decode_password_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_PASSWORD + 5) {
+    ESP_LOGW(TAG, "decode_password_data_: unexpected frame size %zu", data.size());
+    return;
+  }
   ESP_LOGI(TAG, "Password frame received");
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
 
@@ -619,6 +830,7 @@ void DalyBmsBle::decode_password_data_(const std::vector<uint8_t> &data) {
 void DalyBmsBle::dump_config() {  // NOLINT(google-readability-function-size,readability-function-size)
   ESP_LOGCONFIG(TAG, "DalyBmsBle:");
 
+  LOG_BINARY_SENSOR("", "Online Status", this->online_status_binary_sensor_);
   LOG_BINARY_SENSOR("", "Charging", this->charging_binary_sensor_);
   LOG_BINARY_SENSOR("", "Discharging", this->discharging_binary_sensor_);
 
@@ -677,17 +889,88 @@ void DalyBmsBle::dump_config() {  // NOLINT(google-readability-function-size,rea
   LOG_SENSOR("", "Cell Voltage 30", this->cells_[29].cell_voltage_sensor_);
   LOG_SENSOR("", "Cell Voltage 31", this->cells_[30].cell_voltage_sensor_);
   LOG_SENSOR("", "Cell Voltage 32", this->cells_[31].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 33", this->cells_[32].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 34", this->cells_[33].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 35", this->cells_[34].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 36", this->cells_[35].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 37", this->cells_[36].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 38", this->cells_[37].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 39", this->cells_[38].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 40", this->cells_[39].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 41", this->cells_[40].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 42", this->cells_[41].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 43", this->cells_[42].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 44", this->cells_[43].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 45", this->cells_[44].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 46", this->cells_[45].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 47", this->cells_[46].cell_voltage_sensor_);
+  LOG_SENSOR("", "Cell Voltage 48", this->cells_[47].cell_voltage_sensor_);
   LOG_SENSOR("", "Cell count", this->cell_count_sensor_);
   LOG_SENSOR("", "Temperature sensors", this->temperature_sensors_sensor_);
   LOG_SENSOR("", "Capacity remaining", this->capacity_remaining_sensor_);
   LOG_SENSOR("", "Balance current", this->balance_current_sensor_);
   LOG_SENSOR("", "Mosfet temperature", this->mosfet_temperature_sensor_);
   LOG_SENSOR("", "Board temperature", this->board_temperature_sensor_);
-
-  LOG_NUMBER("", "State of charge setting", this->state_of_charge_setting_number_);
+  LOG_SENSOR("", "Max battery temperature", this->max_battery_temperature_sensor_);
+  LOG_SENSOR("", "Max battery temperature probe", this->max_battery_temperature_probe_sensor_);
+  LOG_SENSOR("", "Min battery temperature", this->min_battery_temperature_sensor_);
+  LOG_SENSOR("", "Min battery temperature probe", this->min_battery_temperature_probe_sensor_);
+  LOG_SENSOR("", "Energy", this->energy_sensor_);
+  LOG_BINARY_SENSOR("", "Precharging", this->precharging_binary_sensor_);
 
   LOG_TEXT_SENSOR("", "Errors", this->errors_text_sensor_);
   LOG_TEXT_SENSOR("", "Battery Status", this->battery_status_text_sensor_);
+  LOG_TEXT_SENSOR("", "Software Version", this->software_version_text_sensor_);
+  LOG_TEXT_SENSOR("", "Hardware Version", this->hardware_version_text_sensor_);
+}
+
+void DalyBmsBle::track_online_status_() {
+  if (this->no_response_count_ < MAX_NO_RESPONSE_COUNT)
+    this->no_response_count_++;
+  if (this->no_response_count_ == MAX_NO_RESPONSE_COUNT) {
+    this->publish_device_unavailable_();
+    this->no_response_count_++;
+  }
+}
+
+void DalyBmsBle::reset_online_status_tracker_() {
+  this->no_response_count_ = 0;
+  this->publish_state_(this->online_status_binary_sensor_, true);
+}
+
+void DalyBmsBle::publish_device_unavailable_() {
+  this->publish_state_(this->online_status_binary_sensor_, false);
+  this->publish_state_(this->total_voltage_sensor_, NAN);
+  this->publish_state_(this->current_sensor_, NAN);
+  this->publish_state_(this->power_sensor_, NAN);
+  this->publish_state_(this->charging_power_sensor_, NAN);
+  this->publish_state_(this->discharging_power_sensor_, NAN);
+  this->publish_state_(this->error_bitmask_sensor_, NAN);
+  this->publish_state_(this->state_of_charge_sensor_, NAN);
+  this->publish_state_(this->charging_cycles_sensor_, NAN);
+  this->publish_state_(this->min_cell_voltage_sensor_, NAN);
+  this->publish_state_(this->max_cell_voltage_sensor_, NAN);
+  this->publish_state_(this->min_voltage_cell_sensor_, NAN);
+  this->publish_state_(this->max_voltage_cell_sensor_, NAN);
+  this->publish_state_(this->delta_cell_voltage_sensor_, NAN);
+  this->publish_state_(this->average_cell_voltage_sensor_, NAN);
+  this->publish_state_(this->cell_count_sensor_, NAN);
+  this->publish_state_(this->temperature_sensors_sensor_, NAN);
+  this->publish_state_(this->capacity_remaining_sensor_, NAN);
+  this->publish_state_(this->balance_current_sensor_, NAN);
+  this->publish_state_(this->mosfet_temperature_sensor_, NAN);
+  this->publish_state_(this->board_temperature_sensor_, NAN);
+  this->publish_state_(this->max_battery_temperature_sensor_, NAN);
+  this->publish_state_(this->max_battery_temperature_probe_sensor_, NAN);
+  this->publish_state_(this->min_battery_temperature_sensor_, NAN);
+  this->publish_state_(this->min_battery_temperature_probe_sensor_, NAN);
+  this->publish_state_(this->energy_sensor_, NAN);
+  for (auto &cell : this->cells_)
+    this->publish_state_(cell.cell_voltage_sensor_, NAN);
+  for (auto &temp : this->temperatures_)
+    this->publish_state_(temp.temperature_sensor_, NAN);
+  this->publish_state_(this->battery_status_text_sensor_, "Offline");
+  this->publish_state_(this->errors_text_sensor_, "Offline");
 }
 
 void DalyBmsBle::publish_state_(binary_sensor::BinarySensor *binary_sensor, const bool &state) {
@@ -725,36 +1008,9 @@ void DalyBmsBle::publish_state_(text_sensor::TextSensor *text_sensor, const std:
   text_sensor->publish_state(state);
 }
 
-bool DalyBmsBle::send_command(uint8_t function, uint16_t address, uint16_t value) {
-  uint8_t frame[8];
-
-  frame[0] = 0xD2;      // Modbus device address
-  frame[1] = function;  // Function (0x03: Read register, 0x06: Write register, 0x10: Write multiple registers)
-  frame[2] = address >> 8;
-  frame[3] = address >> 0;
-  frame[4] = value >> 8;
-  frame[5] = value >> 0;
-  auto crc = crc16(frame, 6);
-  frame[6] = crc >> 0;
-  frame[7] = crc >> 8;
-
-  ESP_LOGD(TAG, "Send command (handle 0x%02X): %s", this->char_command_handle_,
-           format_hex_pretty(frame, sizeof(frame)).c_str());  // NOLINT
-
-  auto status =
-      esp_ble_gattc_write_char(this->parent_->get_gattc_if(), this->parent_->get_conn_id(), this->char_command_handle_,
-                               sizeof(frame), frame, ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE);
-
-  if (status) {
-    ESP_LOGW(TAG, "[%s] esp_ble_gattc_write_char failed, status=%d", ADDR_STR(this->parent_->address_str()), status);
-  }
-
-  return (status == 0);
-}
-
 std::string DalyBmsBle::bitmask_to_string_(const char *const messages[], const uint8_t &messages_size,
                                            const uint64_t &mask) {
-  std::string values = "";
+  std::string values;
   if (mask) {
     for (uint8_t i = 0; i < messages_size; i++) {
       if (mask & (1ULL << i)) {
@@ -769,5 +1025,154 @@ std::string DalyBmsBle::bitmask_to_string_(const char *const messages[], const u
   return values;
 }
 
-}  // namespace daly_bms_ble
-}  // namespace esphome
+void DalyBmsBle::decode_p81_cells_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_P81_CELLS + 5) {
+    ESP_LOGW(TAG, "decode_p81_cells_data_: unexpected frame size %zu", data.size());
+    return;
+  }
+  // Response to realDataCmd00_40: registers 0-63
+  // frame: [0x81, 0x03, 0x80, reg0_hi, reg0_lo, reg1_hi, reg1_lo, ..., crc_lo, crc_hi]
+  auto daly_offset_get_16bit = [&](uint8_t reg) -> uint16_t {
+    size_t i = 3 + reg * 2;
+    return (uint16_t(data[i]) << 8) | data[i + 1];
+  };
+
+  uint8_t cells = std::min((uint8_t) daly_offset_get_16bit(0x3C), (uint8_t) 48);        // reg 60 = cell count
+  uint8_t temp_sensors = std::min((uint8_t) daly_offset_get_16bit(0x3D), (uint8_t) 8);  // reg 61 = temp sensor count
+
+  ESP_LOGI(TAG, "[P81] RT1: cells=%u temp_sensors=%u", cells, temp_sensors);
+
+  float min_cell_voltage = 100.0f, max_cell_voltage = -100.0f, avg_cell_voltage = 0.0f;
+  uint8_t min_voltage_cell = 0, max_voltage_cell = 0;
+  for (uint8_t i = 0; i < cells; i++) {
+    float cell_voltage = daly_offset_get_16bit(i) * 0.001f;
+    avg_cell_voltage += cell_voltage;
+    if (cell_voltage > 0.0f && cell_voltage < min_cell_voltage) {
+      min_cell_voltage = cell_voltage;
+      min_voltage_cell = i + 1;
+    }
+    if (cell_voltage > max_cell_voltage) {
+      max_cell_voltage = cell_voltage;
+      max_voltage_cell = i + 1;
+    }
+    this->publish_state_(this->cells_[i].cell_voltage_sensor_, cell_voltage);
+  }
+  avg_cell_voltage /= cells;
+
+  this->publish_state_(this->min_cell_voltage_sensor_, min_cell_voltage);
+  this->publish_state_(this->max_cell_voltage_sensor_, max_cell_voltage);
+  this->publish_state_(this->average_cell_voltage_sensor_, avg_cell_voltage);
+  this->publish_state_(this->delta_cell_voltage_sensor_, max_cell_voltage - min_cell_voltage);
+  this->publish_state_(this->min_voltage_cell_sensor_, (float) min_voltage_cell);
+  this->publish_state_(this->max_voltage_cell_sensor_, (float) max_voltage_cell);
+  this->publish_state_(this->cell_count_sensor_, (float) cells);
+
+  // Temperatures: registers 48-55 (offset -40)
+  this->publish_state_(this->temperature_sensors_sensor_, (float) temp_sensors);
+  for (uint8_t i = 0; i < temp_sensors; i++) {
+    this->publish_state_(this->temperatures_[i].temperature_sensor_, (daly_offset_get_16bit(0x30 + i) - 40) * 1.0f);
+  }
+
+  float total_voltage = daly_offset_get_16bit(0x38) * 0.1f;      // reg 56
+  float current = (daly_offset_get_16bit(0x39) - 30000) * 0.1f;  // reg 57, offset -30000
+
+  this->publish_state_(this->total_voltage_sensor_, total_voltage);
+  this->publish_state_(this->current_sensor_, current);
+  this->publish_state_(this->state_of_charge_sensor_, daly_offset_get_16bit(0x3A) * 0.1f);  // reg 58
+
+  float power = total_voltage * current;
+  this->publish_state_(this->power_sensor_, power);
+  this->publish_state_(this->charging_power_sensor_, std::max(0.0f, power));
+  this->publish_state_(this->discharging_power_sensor_, std::abs(std::min(0.0f, power)));
+
+  ESP_LOGI(TAG, "[P81] RT1: %.1fV  %.1fA  SOC=%.1f%%  cells=%u  temps=%u  max_cell=%.3fV  min_cell=%.3fV",
+           total_voltage, current, daly_offset_get_16bit(0x3A) * 0.1f, cells, temp_sensors, max_cell_voltage,
+           min_cell_voltage);
+}
+
+void DalyBmsBle::decode_p81_status_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_P81_STATUS + 5) {
+    ESP_LOGW(TAG, "decode_p81_status_data_: unexpected frame size %zu", data.size());
+    return;
+  }
+  // Response to realDataCmd41_7E: registers 65-126
+  auto daly_offset_get_16bit = [&](uint8_t reg) -> uint16_t {
+    size_t i = 3 + (reg - 0x41) * 2;
+    return (uint16_t(data[i]) << 8) | data[i + 1];
+  };
+
+  // reg 72: charge/discharge status (0=idle, 1=charging, 2=discharging)
+  uint16_t status = daly_offset_get_16bit(0x48);
+  this->publish_state_(this->battery_status_text_sensor_, status == 0   ? "Idle"
+                                                          : status == 1 ? "Charging"
+                                                                        : "Discharging");
+
+  // reg 75: remaining capacity (0.1 Ah)
+  this->publish_state_(this->capacity_remaining_sensor_, daly_offset_get_16bit(0x4B) * 0.1f);
+
+  // reg 76: charging cycles
+  this->publish_state_(this->charging_cycles_sensor_, (float) daly_offset_get_16bit(0x4C));
+
+  // reg 77: balancing state (0=off, 1=passive, 2=active)
+  this->publish_state_(this->balancing_binary_sensor_, daly_offset_get_16bit(0x4D) != 0);
+
+  // reg 78: balance current (offset -30000, factor 0.001 A)
+  this->publish_state_(this->balance_current_sensor_, (daly_offset_get_16bit(0x4E) - 30000) * 0.001f);
+
+  // reg 67: max battery temperature (offset -40)
+  this->publish_state_(this->max_battery_temperature_sensor_, (daly_offset_get_16bit(0x43) - 40) * 1.0f);
+
+  // reg 68: max battery temperature probe index
+  this->publish_state_(this->max_battery_temperature_probe_sensor_, (float) daly_offset_get_16bit(0x44));
+
+  // reg 69: min battery temperature (offset -40)
+  this->publish_state_(this->min_battery_temperature_sensor_, (daly_offset_get_16bit(0x45) - 40) * 1.0f);
+
+  // reg 70: min battery temperature probe index
+  this->publish_state_(this->min_battery_temperature_probe_sensor_, (float) daly_offset_get_16bit(0x46));
+
+  // reg 82: charging MOSFET (0=off, 1=on)
+  this->publish_state_(this->charging_binary_sensor_, daly_offset_get_16bit(0x52) == 1);
+
+  // reg 83: discharging MOSFET (0=off, 1=on)
+  this->publish_state_(this->discharging_binary_sensor_, daly_offset_get_16bit(0x53) == 1);
+
+  // reg 84: pre-charge MOSFET (0=off, 1=on)
+  this->publish_state_(this->precharging_binary_sensor_, daly_offset_get_16bit(0x54) == 1);
+
+  // reg 89: energy counter (Wh)
+  this->publish_state_(this->energy_sensor_, (float) daly_offset_get_16bit(0x59));
+
+  // reg 90: MOSFET temperature (offset -40)
+  this->publish_state_(this->mosfet_temperature_sensor_, (daly_offset_get_16bit(0x5A) - 40) * 1.0f);
+
+  // reg 91: board/ambient temperature (offset -40)
+  this->publish_state_(this->board_temperature_sensor_, (daly_offset_get_16bit(0x5B) - 40) * 1.0f);
+
+  ESP_LOGI(TAG, "[P81] RT2: status=%s  capacity=%.1fAh  cycles=%u  bal=%u  chg_mos=%u  dis_mos=%u  mosfet_temp=%.0f°C",
+           status == 0   ? "Idle"
+           : status == 1 ? "Charging"
+                         : "Discharging",
+           daly_offset_get_16bit(0x4B) * 0.1f, daly_offset_get_16bit(0x4C), daly_offset_get_16bit(0x4D),
+           daly_offset_get_16bit(0x52), daly_offset_get_16bit(0x53), (daly_offset_get_16bit(0x5A) - 40) * 1.0f);
+}
+
+void DalyBmsBle::decode_p81_version_data_(const std::vector<uint8_t> &data) {
+  if (data.size() != DALY_FRAME_LEN_P81_VERSION + 5) {
+    ESP_LOGW(TAG, "decode_p81_version_data_: unexpected frame size %zu", data.size());
+    return;
+  }
+  // SW version: first 28-byte null-padded field starting at data[3]
+  // HW version: next 14-byte null-padded field starting at data[31]
+  auto sw_begin = data.begin() + 3;
+  auto software_version = std::string(sw_begin, std::find(sw_begin, sw_begin + 28, '\0'));
+  ESP_LOGI(TAG, "[P81] Software version: %s", software_version.c_str());
+  this->publish_state_(this->software_version_text_sensor_, software_version);
+
+  auto hw_begin = data.begin() + 31;
+  auto hardware_version = std::string(hw_begin, std::find(hw_begin, hw_begin + 14, '\0'));
+  ESP_LOGI(TAG, "[P81] Hardware version: %s", hardware_version.c_str());
+  this->publish_state_(this->hardware_version_text_sensor_, hardware_version);
+}
+
+}  // namespace esphome::daly_bms_ble

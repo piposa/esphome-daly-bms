@@ -2,7 +2,6 @@ substitutions:
   name: daly-bms-ble
   device_description: "Monitor a DALY Battery Management System via BLE"
   external_components_source: github://syssi/esphome-daly-bms@main
-  mac_address: !secret bms0_mac_address
 
 esphome:
   name: ${name}
@@ -10,7 +9,7 @@ esphome:
   comment: ${device_description}
   project:
     name: "syssi.esphome-daly-bms"
-    version: 1.3.0
+    version: 1.4.0
 
 esp32:
   board: wemos_d1_mini32
@@ -24,6 +23,7 @@ external_components:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  min_auth_mode: WPA2
 
 ota:
   platform: esphome
@@ -50,19 +50,25 @@ esp32_ble_tracker:
     active: false
 
 ble_client:
-  - mac_address: ${mac_address}
+  - mac_address: !secret bms0_mac_address
     id: client0
 
 daly_bms_ble:
   - ble_client_id: client0
     id: bms0
     password: 12345678
+    # Use status_registers: 80 to enable the mosfet_temperature and board_temperature sensors.
+    # Supported on the Daly Smart BMS (Blue Series) and more.
     status_registers: 62
+    # status_registers: 80
     update_interval: 10s
+    response_timeout: 3s
 
 binary_sensor:
   - platform: daly_bms_ble
     daly_bms_ble_id: bms0
+    online_status:
+      name: "online status"
     balancing:
       name: "balancing"
     charging:
@@ -76,6 +82,9 @@ button:
     # Retrieves the BMS settings and prints them in the ESPHome logs
     retrieve_settings:
       name: "retrieve settings"
+    # Retrieves the BMS software/hardware version and publishes it to the text sensors
+    retrieve_version:
+      name: "retrieve version"
     # Restarts the BMS
     restart:
       name: "restart"
@@ -208,6 +217,7 @@ sensor:
       name: "capacity remaining"
     balance_current:
       name: "balance current"
+    # mosfet_temperature and board_temperature require status_registers: 80
     mosfet_temperature:
       name: "mosfet temperature"
     board_temperature:
@@ -218,6 +228,84 @@ number:
     daly_bms_ble_id: bms0
     state_of_charge_setting:
       name: "state of charge setting"
+    # These entities write directly to BMS settings registers and have not been tested
+    # on real hardware. Use at your own risk - no guarantee is provided.
+    # rated_capacity:
+    #   name: "rated capacity"
+    # cell_voltage_reference:
+    #   name: "cell voltage reference"
+    # acquisition_board_count:
+    #   name: "acquisition board count"
+    # board_1_cell_count:
+    #   name: "board 1 cell count"
+    # board_2_cell_count:
+    #   name: "board 2 cell count"
+    # board_3_cell_count:
+    #   name: "board 3 cell count"
+    # board_1_temperature_sensor_count:
+    #   name: "board 1 temperature sensor count"
+    # board_2_temperature_sensor_count:
+    #   name: "board 2 temperature sensor count"
+    # board_3_temperature_sensor_count:
+    #   name: "board 3 temperature sensor count"
+    # battery_type:
+    #   name: "battery type"
+    # sleep_wait_time:
+    #   name: "sleep wait time"
+    # cell_overvoltage_warning:
+    #   name: "cell overvoltage warning"
+    # cell_overvoltage_alarm:
+    #   name: "cell overvoltage alarm"
+    # cell_undervoltage_warning:
+    #   name: "cell undervoltage warning"
+    # cell_undervoltage_alarm:
+    #   name: "cell undervoltage alarm"
+    # total_overvoltage_warning:
+    #   name: "total overvoltage warning"
+    # total_overvoltage_alarm:
+    #   name: "total overvoltage alarm"
+    # total_undervoltage_warning:
+    #   name: "total undervoltage warning"
+    # total_undervoltage_alarm:
+    #   name: "total undervoltage alarm"
+    # charging_overcurrent_warning:
+    #   name: "charging overcurrent warning"
+    # charging_overcurrent_alarm:
+    #   name: "charging overcurrent alarm"
+    # discharging_overcurrent_warning:
+    #   name: "discharging overcurrent warning"
+    # discharging_overcurrent_alarm:
+    #   name: "discharging overcurrent alarm"
+    # charging_overtemperature_warning:
+    #   name: "charging overtemperature warning"
+    # charging_overtemperature_alarm:
+    #   name: "charging overtemperature alarm"
+    # charging_undertemperature_warning:
+    #   name: "charging undertemperature warning"
+    # charging_undertemperature_alarm:
+    #   name: "charging undertemperature alarm"
+    # discharging_overtemperature_warning:
+    #   name: "discharging overtemperature warning"
+    # discharging_overtemperature_alarm:
+    #   name: "discharging overtemperature alarm"
+    # discharging_undertemperature_warning:
+    #   name: "discharging undertemperature warning"
+    # discharging_undertemperature_alarm:
+    #   name: "discharging undertemperature alarm"
+    # cell_voltage_difference_warning:
+    #   name: "cell voltage difference warning"
+    # cell_voltage_difference_alarm:
+    #   name: "cell voltage difference alarm"
+    # temperature_difference_warning:
+    #   name: "temperature difference warning"
+    # temperature_difference_alarm:
+    #   name: "temperature difference alarm"
+    # balancing_activation_voltage:
+    #   name: "balancing activation voltage"
+    # balancing_activation_voltage_difference:
+    #   name: "balancing activation voltage difference"
+    # mosfet_overtemperature_alarm:
+    #   name: "mosfet overtemperature alarm"
 
 switch:
   - platform: daly_bms_ble
@@ -241,3 +329,7 @@ text_sensor:
       name: "battery status"
     errors:
       name: "errors"
+    software_version:
+      name: "software version"
+    hardware_version:
+      name: "hardware version"
