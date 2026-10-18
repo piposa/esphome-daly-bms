@@ -1,17 +1,26 @@
 #include "daly_bms_ble.h"
 #include "esphome/core/log.h"
 #include "esphome/core/helpers.h"
-#include "esphome/core/version.h"
 
-#if ESPHOME_VERSION_CODE >= VERSION_CODE(2025, 12, 0)
-#define ADDR_STR(x) x
-#else
-#define ADDR_STR(x) (x).c_str()
+// Fallback for ESPHome < 2026.10.0
+#ifndef ESPHOME_LOG_TAG
+#define ESPHOME_LOG_TAG(name, tag) static const char *const name = tag
 #endif
 
 namespace esphome::daly_bms_ble {
 
-static const char *const TAG = "daly_bms_ble";
+ESPHOME_LOG_TAG(TAG, "daly_bms_ble");
+
+static constexpr size_t MAX_HEX_DUMP_BYTES = 100;
+
+static void log_hex_chunked(const char *tag, const uint8_t *data, size_t size) {
+  char buf[format_hex_pretty_size(100)];
+  for (size_t i = 0; i < size; i += 100) {
+    size_t len = std::min<size_t>(100, size - i);
+    ESP_LOGVV(tag, "  %s", format_hex_pretty_to(buf, sizeof(buf), data + i, len, '.'));
+  }
+}
+
 static const uint8_t MAX_NO_RESPONSE_COUNT = 10;
 
 static const uint16_t DALY_BMS_SERVICE_UUID = 0xFFF0;
@@ -155,8 +164,9 @@ static void log_frame_hex(const char *tag, const char *label, const std::vector<
   constexpr size_t chunk = 96;
   ESP_LOGI(tag, "%s (%zu bytes):", label, data.size());
   for (size_t i = 0; i < data.size(); i += chunk) {
+    char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
     ESP_LOGI(tag, "  +%03zu: %s", i,
-             format_hex_pretty(data.data() + i, std::min(chunk, data.size() - i)).c_str());  // NOLINT
+             format_hex_pretty_to(hex_buf, data.data() + i, std::min(chunk, data.size() - i), '.'));
   }
 }
 
@@ -175,8 +185,9 @@ std::array<uint8_t, 8> DalyBmsBle::build_frame_(uint8_t function, uint16_t addre
 }
 
 void DalyBmsBle::queue_command_(uint8_t function, uint16_t address, uint16_t value) {
-  if (!this->queue_.enqueue(function, address, value))
+  if (!this->queue_.enqueue(function, address, value)) {
     ESP_LOGW(TAG, "Command queue full, dropping: func=0x%02X addr=0x%04X val=0x%04X", function, address, value);
+  }
 }
 
 void DalyBmsBle::advance_command_queue_() {
@@ -196,15 +207,16 @@ void DalyBmsBle::send_next_command_() {
   auto &cmd = this->queue_.front();
 
   auto frame = this->build_frame_(cmd.function, cmd.address, cmd.value);
+  char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
   ESP_LOGD(TAG, "Send command (handle 0x%02X): %s", this->char_command_handle_,
-           format_hex_pretty(frame.data(), frame.size()).c_str());  // NOLINT
+           format_hex_pretty_to(hex_buf, frame, '.'));
 
   auto status =
       esp_ble_gattc_write_char(this->parent_->get_gattc_if(), this->parent_->get_conn_id(), this->char_command_handle_,
                                frame.size(), frame.data(), ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE);
 
   if (status) {
-    ESP_LOGW(TAG, "[%s] esp_ble_gattc_write_char failed, status=%d", ADDR_STR(this->parent_->address_str()), status);
+    ESP_LOGW(TAG, "[%s] esp_ble_gattc_write_char failed, status=%d", this->parent_->address_str(), status);
     this->queue_.advance();
     return;
   }
@@ -242,8 +254,7 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
     case ESP_GATTC_SEARCH_CMPL_EVT: {
       auto *char_notify = this->parent_->get_characteristic(DALY_BMS_SERVICE_UUID, DALY_BMS_NOTIFY_CHARACTERISTIC_UUID);
       if (char_notify == nullptr) {
-        ESP_LOGE(TAG, "[%s] No notify service found at device, not an Daly BMS..?",
-                 ADDR_STR(this->parent_->address_str()));
+        ESP_LOGE(TAG, "[%s] No notify service found at device, not an Daly BMS..?", this->parent_->address_str());
         break;
       }
       this->char_notify_handle_ = char_notify->handle;
@@ -257,8 +268,7 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       auto *char_command =
           this->parent_->get_characteristic(DALY_BMS_SERVICE_UUID, DALY_BMS_CONTROL_CHARACTERISTIC_UUID);
       if (char_command == nullptr) {
-        ESP_LOGE(TAG, "[%s] No control service found at device, not an Daly BMS..?",
-                 ADDR_STR(this->parent_->address_str()));
+        ESP_LOGE(TAG, "[%s] No control service found at device, not an Daly BMS..?", this->parent_->address_str());
         break;
       }
       this->char_command_handle_ = char_command->handle;
@@ -270,8 +280,9 @@ void DalyBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       break;
     }
     case ESP_GATTC_NOTIFY_EVT: {
+      char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
       ESP_LOGV(TAG, "Notification received (handle 0x%02X): %s", param->notify.handle,
-               format_hex_pretty(param->notify.value, param->notify.value_len).c_str());  // NOLINT
+               format_hex_pretty_to(hex_buf, param->notify.value, param->notify.value_len, '.'));
 
       std::vector<uint8_t> data(param->notify.value, param->notify.value + param->notify.value_len);
 
@@ -295,7 +306,7 @@ void DalyBmsBle::update() {
   this->track_online_status_();
 #ifdef USE_ESP32
   if (this->node_state != espbt::ClientState::ESTABLISHED) {
-    ESP_LOGW(TAG, "[%s] Not connected", ADDR_STR(this->parent_->address_str()));
+    ESP_LOGW(TAG, "[%s] Not connected", this->parent_->address_str());
     return;
   }
 
@@ -326,8 +337,9 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
     constexpr size_t chunk = 96;
     ESP_LOGW(TAG, "Invalid response received (%zu bytes):", data.size());
     for (size_t i = 0; i < data.size(); i += chunk) {
+      char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
       ESP_LOGW(TAG, "  +%03zu: %s", i,
-               format_hex_pretty(data.data() + i, std::min(chunk, data.size() - i)).c_str());  // NOLINT
+               format_hex_pretty_to(hex_buf, data.data() + i, std::min(chunk, data.size() - i), '.'));
     }
     return;
   }
@@ -350,8 +362,8 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
   }
 
   if (data[1] != DALY_FRAME_START2) {
-    ESP_LOGW(TAG, "Unknown function code 0x%02X: %s", data[1],
-             format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+    char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
+    ESP_LOGW(TAG, "Unknown function code 0x%02X: %s", data[1], format_hex_pretty_to(hex_buf, data, '.'));
     return;
   }
 
@@ -388,8 +400,9 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
         this->decode_balancer_switch_data_(data);
         break;
       default:
+        char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
         ESP_LOGW(TAG, "[P81] Unhandled response (addr=0x%04X, len=%zu): %s", cmd_address, data.size(),
-                 format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+                 format_hex_pretty_to(hex_buf, data, '.'));
     }
     return;
   }
@@ -411,8 +424,9 @@ void DalyBmsBle::on_daly_bms_ble_data(const std::vector<uint8_t> &data) {
       this->decode_balancer_switch_data_(data);
       break;
     default:
+      char hex_buf[format_hex_pretty_size(MAX_HEX_DUMP_BYTES)];
       ESP_LOGW(TAG, "Unhandled response received (addr=0x%04X, len=%zu): %s", cmd_address, data.size(),
-               format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+               format_hex_pretty_to(hex_buf, data, '.'));
   }
 }
 
@@ -432,8 +446,7 @@ void DalyBmsBle::decode_status_data_(const std::vector<uint8_t> &data) {
     return;
   }
   ESP_LOGI(TAG, "Status frame received (%zu bytes)", data.size());
-  ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), 100).c_str());                      // NOLINT
-  ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front() + 100, data.size() - 100).c_str());  // NOLINT
+  log_hex_chunked(TAG, data.data(), data.size());
 
   // See docs/dalyModbusProtocol.xlsx
   //
@@ -618,7 +631,7 @@ void DalyBmsBle::decode_settings_data_(const std::vector<uint8_t> &data) {
     return;
   }
   ESP_LOGI(TAG, "Settings frame received");
-  ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+  log_hex_chunked(TAG, data.data(), data.size());
 
   // See docs/dalyModbusProtocol.xlsx
   //
@@ -778,7 +791,7 @@ void DalyBmsBle::decode_version_data_(const std::vector<uint8_t> &data) {
     return;
   }
   ESP_LOGI(TAG, "Software/hardware version frame received");
-  ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+  log_hex_chunked(TAG, data.data(), data.size());
 
   // See docs/dalyModbusProtocol.xlsx
   //
@@ -813,7 +826,7 @@ void DalyBmsBle::decode_password_data_(const std::vector<uint8_t> &data) {
     return;
   }
   ESP_LOGI(TAG, "Password frame received");
-  ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), data.size()).c_str());  // NOLINT
+  log_hex_chunked(TAG, data.data(), data.size());
 
   // See docs/dalyModbusProtocol.xlsx
   //
@@ -1150,9 +1163,9 @@ void DalyBmsBle::decode_p81_status_data_(const std::vector<uint8_t> &data) {
   this->publish_state_(this->board_temperature_sensor_, (daly_offset_get_16bit(0x5B) - 40) * 1.0f);
 
   ESP_LOGI(TAG, "[P81] RT2: status=%s  capacity=%.1fAh  cycles=%u  bal=%u  chg_mos=%u  dis_mos=%u  mosfet_temp=%.0f°C",
-           status == 0   ? "Idle"
-           : status == 1 ? "Charging"
-                         : "Discharging",
+           status == 0   ? LOG_STR_LITERAL("Idle")
+           : status == 1 ? LOG_STR_LITERAL("Charging")
+                         : LOG_STR_LITERAL("Discharging"),
            daly_offset_get_16bit(0x4B) * 0.1f, daly_offset_get_16bit(0x4C), daly_offset_get_16bit(0x4D),
            daly_offset_get_16bit(0x52), daly_offset_get_16bit(0x53), (daly_offset_get_16bit(0x5A) - 40) * 1.0f);
 }
