@@ -9,10 +9,14 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   comment: ${device_description}
-  min_version: 2024.6.0
+  min_version: 2026.6.0
   project:
     name: "syssi.esphome-daly-bms"
-    version: 1.3.0
+    version: 1.4.0
+
+# Persist energy counters, limiting flash writes as in the Votronic configuration.
+preferences:
+  flash_write_interval: 10min
 
 esp32:
   board: wemos_d1_mini32
@@ -27,6 +31,7 @@ wifi:
   id: wifi_wlan
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  min_auth_mode: WPA2
   # Auto-reboot enabled (default 15min) if WiFi is lost
   #power_save_mode: none
   
@@ -36,6 +41,7 @@ wifi:
 
 ota:
   platform: esphome
+  encryption:
   on_begin:
     then:
       - switch.turn_off: ble_client_switch0
@@ -44,8 +50,7 @@ ota:
 logger:
   level: DEBUG
 
-# If you use Home Assistant please remove this `mqtt` section and uncomment the `api` component!
-# The native API has many advantages over MQTT: https://esphome.io/components/api.html#advantages-over-mqtt
+# MQTT and the encrypted native Home Assistant API are both enabled intentionally.
 mqtt:
   broker: !secret mqtt_broker
   username: !secret mqtt_username
@@ -77,11 +82,16 @@ daly_bms_ble:
   - ble_client_id: client0
     id: bms0
     password: 12345678
+    # Keep the standard register count; 80 requires a compatible BMS model.
+    status_registers: 62
     update_interval: 10s
+    response_timeout: 3s
 
 binary_sensor:
   - platform: daly_bms_ble
     daly_bms_ble_id: bms0
+    online_status:
+      name: "${name} online status"
     balancing:
       name: "${name} balancing"
     charging:
@@ -95,6 +105,8 @@ button:
     # Retrieves the BMS settings and prints them in the ESPHome logs
     retrieve_settings:
       name: "${name} retrieve settings"
+    retrieve_version:
+      name: "${name} retrieve version"
     # Restarts the BMS
     restart:
       name: "${name} restart"
@@ -120,8 +132,10 @@ sensor:
     power:
       name: "${name} power"
     charging_power:
+      id: charging_power_raw
       name: "${name} charging power"
     discharging_power:
+      id: discharging_power_raw
       name: "${name} discharging power"
     state_of_charge:
       name: "${name} state of charge"
@@ -225,6 +239,133 @@ sensor:
       name: "${name} temperature sensors"
     capacity_remaining:
       name: "${name} capacity remaining"
+    balance_current:
+      name: "${name} balance current"
+
+  # Daly already splits positive (charging) and negative (discharging) power.
+  # Use every measurement for integration, without delta/throttle filters.
+  # Stop assuming the last power after 30s without a measurement. Keep sending
+  # zero during outages so trapezoidal integration does not span the whole gap.
+  - platform: copy
+    source_id: charging_power_raw
+    id: power_in_source
+    internal: true
+    filters:
+      - timeout:
+          timeout: 30s
+          value: 0.0
+      - lambda: "return std::isfinite(x) && x > 0.0f ? x : 0.0f;"
+      - heartbeat:
+          period: 10s
+          optimistic: true
+
+  - platform: copy
+    source_id: discharging_power_raw
+    id: power_out_source
+    internal: true
+    filters:
+      - timeout:
+          timeout: 30s
+          value: 0.0
+      - lambda: "return std::isfinite(x) && x > 0.0f ? x : 0.0f;"
+      - heartbeat:
+          period: 10s
+          optimistic: true
+
+  - platform: integration
+    id: energy_in_accumulator
+    name: "${name} energy in accumulator"
+    internal: true
+    sensor: power_in_source
+    time_unit: h
+    integration_method: trapezoid
+    restore: true
+    unit_of_measurement: "Wh"
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+
+  - platform: integration
+    id: energy_out_accumulator
+    name: "${name} energy out accumulator"
+    internal: true
+    sensor: power_out_source
+    time_unit: h
+    integration_method: trapezoid
+    restore: true
+    unit_of_measurement: "Wh"
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+
+  - platform: template
+    id: energy_in
+    name: "${name} energy in"
+    unit_of_measurement: "kWh"
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    update_interval: 10s
+    lambda: "return id(energy_in_accumulator).state * 0.001f;"
+    filters:
+      - or:
+          - delta: 0.005
+          - heartbeat: 5min
+
+  - platform: template
+    id: energy_out
+    name: "${name} energy out"
+    unit_of_measurement: "kWh"
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    update_interval: 10s
+    lambda: "return id(energy_out_accumulator).state * 0.001f;"
+    filters:
+      - or:
+          - delta: 0.005
+          - heartbeat: 5min
+
+# Optional initial values/corrections in kWh, matching the Votronic controls.
+# Changing these values also changes the energy statistics seen by HA.
+number:
+  - platform: template
+    id: total_energy_in_kwh_cfg
+    name: "${name} total energy in"
+    entity_category: config
+    unit_of_measurement: "kWh"
+    mode: box
+    min_value: 0
+    max_value: 1000000
+    step: 0.001
+    update_interval: 10s
+    lambda: "return id(energy_in_accumulator).state * 0.001f;"
+    set_action:
+      - sensor.integration.set_value:
+          id: energy_in_accumulator
+          value: !lambda "return x * 1000.0f;"
+      - component.update: energy_in
+      - component.update: total_energy_in_kwh_cfg
+      - lambda: "esphome::global_preferences->sync();"
+
+  - platform: template
+    id: total_energy_out_kwh_cfg
+    name: "${name} total energy out"
+    entity_category: config
+    unit_of_measurement: "kWh"
+    mode: box
+    min_value: 0
+    max_value: 1000000
+    step: 0.001
+    update_interval: 10s
+    lambda: "return id(energy_out_accumulator).state * 0.001f;"
+    set_action:
+      - sensor.integration.set_value:
+          id: energy_out_accumulator
+          value: !lambda "return x * 1000.0f;"
+      - component.update: energy_out
+      - component.update: total_energy_out_kwh_cfg
+      - lambda: "esphome::global_preferences->sync();"
 
 switch:
   - platform: daly_bms_ble
@@ -248,3 +389,7 @@ text_sensor:
       name: "${name} battery status"
     errors:
       name: "${name} errors"
+    software_version:
+      name: "${name} software version"
+    hardware_version:
+      name: "${name} hardware version"
