@@ -9,7 +9,7 @@ esphome:
   comment: ${device_description}
   project:
     name: "syssi.esphome-daly-bms"
-    version: 1.4.0
+    version: 1.5.0
 
 esp32:
   board: wemos_d1_mini32
@@ -73,6 +73,14 @@ binary_sensor:
       name: "discharging"
     precharging:
       name: "precharging"
+    heating:
+      name: "heating"
+    fan:
+      name: "fan"
+    charger_detected:
+      name: "charger detected"
+    load_detected:
+      name: "load detected"
 
 sensor:
   - platform: daly_bms_ble
@@ -85,8 +93,10 @@ sensor:
       name: "power"
     charging_power:
       name: "charging power"
+      id: bms0_charging_power
     discharging_power:
       name: "discharging power"
+      id: bms0_discharging_power
     state_of_charge:
       name: "state of charge"
     charging_cycles:
@@ -229,16 +239,111 @@ sensor:
       name: "min battery temperature probe"
     energy:
       name: "energy"
+    remaining_range:
+      name: "remaining range"
+    temperature_difference:
+      name: "temperature difference"
+    rsoc:
+      name: "rsoc"
+    wakeup_source:
+      name: "wakeup source"
+
+  # Lifetime energy counters for the battery section of the Home Assistant energy dashboard
+  - platform: integration
+    name: "charging energy"
+    sensor: bms0_charging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "discharging energy"
+    sensor: bms0_discharging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
 
 text_sensor:
   - platform: daly_bms_ble
     daly_bms_ble_id: bms0
     battery_status:
       name: "battery status"
+    errors:
+      name: "errors"
+    errors_bitmask_hex:
+      name: "errors bitmask hex"
     software_version:
       name: "software version"
     hardware_version:
       name: "hardware version"
+    platform_version:
+      name: "platform version"
+
+number:
+  - platform: daly_bms_ble
+    daly_bms_ble_id: bms0
+    # These entities write directly to BMS settings registers and have not been tested
+    # on real hardware. Use at your own risk - no guarantee is provided.
+    # sleep_wait_time:
+    #   name: "sleep wait time"
+    # cell_overvoltage_warning:
+    #   name: "cell overvoltage warning"
+    # cell_overvoltage_alarm:
+    #   name: "cell overvoltage alarm"
+    # cell_undervoltage_warning:
+    #   name: "cell undervoltage warning"
+    # cell_undervoltage_alarm:
+    #   name: "cell undervoltage alarm"
+    # total_overvoltage_warning:
+    #   name: "total overvoltage warning"
+    # total_overvoltage_alarm:
+    #   name: "total overvoltage alarm"
+    # total_undervoltage_warning:
+    #   name: "total undervoltage warning"
+    # total_undervoltage_alarm:
+    #   name: "total undervoltage alarm"
+    # charging_overcurrent_warning:
+    #   name: "charging overcurrent warning"
+    # charging_overcurrent_alarm:
+    #   name: "charging overcurrent alarm"
+    # discharging_overcurrent_warning:
+    #   name: "discharging overcurrent warning"
+    # discharging_overcurrent_alarm:
+    #   name: "discharging overcurrent alarm"
+    # charging_overtemperature_warning:
+    #   name: "charging overtemperature warning"
+    # charging_overtemperature_alarm:
+    #   name: "charging overtemperature alarm"
+    # charging_undertemperature_warning:
+    #   name: "charging undertemperature warning"
+    # charging_undertemperature_alarm:
+    #   name: "charging undertemperature alarm"
+    # discharging_overtemperature_warning:
+    #   name: "discharging overtemperature warning"
+    # discharging_overtemperature_alarm:
+    #   name: "discharging overtemperature alarm"
+    # discharging_undertemperature_warning:
+    #   name: "discharging undertemperature warning"
+    # discharging_undertemperature_alarm:
+    #   name: "discharging undertemperature alarm"
+    # cell_voltage_difference_warning:
+    #   name: "cell voltage difference warning"
+    # cell_voltage_difference_alarm:
+    #   name: "cell voltage difference alarm"
+    # temperature_difference_warning:
+    #   name: "temperature difference warning"
+    # temperature_difference_alarm:
+    #   name: "temperature difference alarm"
 
 switch:
   - platform: daly_bms_ble

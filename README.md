@@ -24,7 +24,7 @@ If you prefer a wired connection (UART/RS485) over Bluetooth, consider using the
 
 ## Requirements
 
-* [ESPHome 2026.1.0 or higher](https://github.com/esphome/esphome/releases)
+* [ESPHome 2026.6.0 or higher](https://github.com/esphome/esphome/releases)
 * Generic ESP32 board
 
 ## Installation
@@ -112,6 +112,24 @@ See [dalyModbusProtocol.xlsx](docs/dalyModbusProtocol.xlsx)
 **Important:** Once cloud connectivity is enabled on your Daly BMS, the Bluetooth interface becomes unavailable. To use this component, you must reset the BMS module to disconnect it from the cloud and re-enable Bluetooth functionality.
 
 **Solution:** Reset the BLE module to disable cloud support and restore Bluetooth connectivity (see troubleshooting section below).
+
+### Entities that depend on the protocol version
+
+The D2 (`protocol_version: 0xD2`, default) and p81 (`protocol_version: 0x81`) protocols use different register addresses. The component picks the addresses of the configured protocol. An entity that the configured protocol doesn't provide is rejected at config validation:
+
+| Entity | D2 | p81 |
+|---|---|---|
+| `balancer`, `charging`, `discharging` switches | 0x00CF, 0x00A5, 0x00A6 | 0x0119, 0x0121, 0x0122 |
+| `restart`, `shutdown` buttons | 0x00F0, 0x00F1 | 0x00F0, 0x00F1 |
+| `reset_current` button | 0x00F2 | 0x00F2, then 0x00F3 = 30000 (current calibration to 0 A) |
+| `factory_reset` button | 0x00F3 | not supported (0x00F3 sets the current calibration on p81) |
+| `retrieve_settings`, `retrieve_version` buttons | 0x0080, 0x00A9 | 0x0100, 0x0178 |
+| `cell_voltage_reference`, `acquisition_board_count`, `board_*_cell_count`, `board_*_temperature_sensor_count`, `battery_type`, `state_of_charge_setting`, `balancing_activation_voltage*` numbers | 0x0081–0x00A7 | 0x0102–0x011B |
+| `sleep_wait_time` number | 0x008A | 0x0115 |
+| warning and alarm threshold numbers (`*_warning`, `*_alarm` except `mosfet_overtemperature_alarm`) | 0x008B–0x00A2 | 0x0130–0x015F (level 1 and 2) |
+| `rated_capacity`, `mosfet_overtemperature_alarm` numbers | 0x0080, 0x00A8 | not supported |
+| `error_bitmask` sensor (deprecated, use the `errors_bitmask_hex` text sensor; will be removed in 2027.6.0) | yes | not supported |
+| `cell_voltage_33` … `cell_voltage_48`, `energy`, `max/min_battery_temperature_probe` sensors, `remaining_range`, `temperature_difference`, `rsoc`, `wakeup_source` sensors, `precharging`, `heating`, `fan`, `charger_detected`, `load_detected` binary sensors, `platform_version` text sensor | not supported | yes |
 
 ## Troubleshooting
 

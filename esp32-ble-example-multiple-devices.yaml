@@ -9,15 +9,18 @@ esphome:
   name: ${name}
   friendly_name: ${name}
   comment: ${device_description}
+  min_version: "2026.11.0"
   project:
     name: "syssi.esphome-daly-bms"
-    version: 1.4.0
+    version: 1.5.0
 
   devices:
     - id: device0
       name: "${bms0}"
+      relation: via
     - id: device1
       name: "${bms1}"
+      relation: via
 
 esp32:
   board: wemos_d1_mini32
@@ -160,9 +163,6 @@ button:
 sensor:
   - platform: daly_bms_ble
     daly_bms_ble_id: bms0
-    error_bitmask:
-      name: "error bitmask"
-      device_id: device0
     total_voltage:
       name: "total voltage"
       device_id: device0
@@ -175,9 +175,11 @@ sensor:
     charging_power:
       name: "charging power"
       device_id: device0
+      id: bms0_charging_power
     discharging_power:
       name: "discharging power"
       device_id: device0
+      id: bms0_discharging_power
     state_of_charge:
       name: "state of charge"
       device_id: device0
@@ -334,9 +336,6 @@ sensor:
 
   - platform: daly_bms_ble
     daly_bms_ble_id: bms1
-    error_bitmask:
-      name: "error bitmask"
-      device_id: device1
     total_voltage:
       name: "total voltage"
       device_id: device1
@@ -349,9 +348,11 @@ sensor:
     charging_power:
       name: "charging power"
       device_id: device1
+      id: bms1_charging_power
     discharging_power:
       name: "discharging power"
       device_id: device1
+      id: bms1_discharging_power
     state_of_charge:
       name: "state of charge"
       device_id: device1
@@ -505,6 +506,59 @@ sensor:
     capacity_remaining:
       name: "capacity remaining"
       device_id: device1
+
+  # Lifetime energy counters for the battery section of the Home Assistant energy dashboard
+  - platform: integration
+    name: "charging energy"
+    device_id: device0
+    sensor: bms0_charging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "discharging energy"
+    device_id: device0
+    sensor: bms0_discharging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "charging energy"
+    device_id: device1
+    sensor: bms1_charging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "discharging energy"
+    device_id: device1
+    sensor: bms1_discharging_power
+    time_unit: h
+    restore: true
+    device_class: energy
+    state_class: total_increasing
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
 
 number:
   - platform: daly_bms_ble
@@ -797,6 +851,9 @@ text_sensor:
     errors:
       name: "errors"
       device_id: device0
+    errors_bitmask_hex:
+      name: "errors bitmask hex"
+      device_id: device0
 
   - platform: daly_bms_ble
     daly_bms_ble_id: bms1
@@ -805,4 +862,7 @@ text_sensor:
       device_id: device1
     errors:
       name: "errors"
+      device_id: device1
+    errors_bitmask_hex:
+      name: "errors bitmask hex"
       device_id: device1

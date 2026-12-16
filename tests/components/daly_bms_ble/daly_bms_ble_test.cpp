@@ -540,6 +540,47 @@ TEST(DalyBmsBleStatus80RegTest, TemperatureSensors) {
   EXPECT_FLOAT_EQ(temp_sensors.state, 4.0f);
 }
 
+TEST(DalyBmsBleStatus80RegTest, TemperatureSensorsArePublishedOnce) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor temp_sensors;
+  bms.set_temperature_sensors_sensor(&temp_sensors);
+  int publishes = 0;
+  temp_sensors.add_on_state_callback([&publishes](float) { publishes++; });
+
+  bms.decode_status_data_(STATUS_FRAME_80_REG_2);
+
+  EXPECT_EQ(publishes, 1);
+}
+
+TEST(DalyBmsBleStatus80RegTest, MaxMinBatteryTemperature) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor max_temp, min_temp;
+  bms.set_max_battery_temperature_sensor(&max_temp);
+  bms.set_min_battery_temperature_sensor(&min_temp);
+
+  auto frame = STATUS_FRAME_80_REG_2;
+  frame[96] = 50;  // Min cell temperature (reg 0x2E) = 10 °C, max (reg 0x2D) stays 15 °C
+  bms.decode_status_data_(frame);
+
+  EXPECT_FLOAT_EQ(max_temp.state, 15.0f);
+  EXPECT_FLOAT_EQ(min_temp.state, 10.0f);
+}
+
+TEST(DalyBmsBleStatus80RegTest, MaxMinBatteryTemperatureWithoutSensorIsNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor max_temp, min_temp;
+  bms.set_max_battery_temperature_sensor(&max_temp);
+  bms.set_min_battery_temperature_sensor(&min_temp);
+
+  auto frame = STATUS_FRAME_80_REG_2;
+  frame[94] = 0x00;  // Max cell temperature = 0x0000
+  frame[96] = 0x00;  // Min cell temperature = 0x0000
+  bms.decode_status_data_(frame);
+
+  EXPECT_TRUE(std::isnan(max_temp.state));
+  EXPECT_TRUE(std::isnan(min_temp.state));
+}
+
 TEST(DalyBmsBleStatus80RegTest, ChargingCycles) {
   TestableDalyBmsBle bms;
   sensor::Sensor cycles;
@@ -641,6 +682,47 @@ TEST(DalyBmsBleStatus80RegTest, SixteenCellVoltages) {
   EXPECT_NEAR(avg.state, 3.28125f, 0.0001f);
 }
 
+TEST(DalyBmsBleStatus80RegTest, CellStatisticsWithoutCellsAreNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor min_v, max_v, min_cell, max_cell, avg;
+  bms.set_min_cell_voltage_sensor(&min_v);
+  bms.set_max_cell_voltage_sensor(&max_v);
+  bms.set_min_voltage_cell_sensor(&min_cell);
+  bms.set_max_voltage_cell_sensor(&max_cell);
+  bms.set_average_cell_voltage_sensor(&avg);
+
+  auto frame = STATUS_FRAME_80_REG_2;
+  frame[101] = 0x00;  // Cell count = 0
+  frame[102] = 0x00;
+  bms.decode_status_data_(frame);
+
+  EXPECT_TRUE(std::isnan(min_v.state));
+  EXPECT_TRUE(std::isnan(max_v.state));
+  EXPECT_TRUE(std::isnan(min_cell.state));
+  EXPECT_TRUE(std::isnan(max_cell.state));
+  EXPECT_TRUE(std::isnan(avg.state));
+}
+
+TEST(DalyBmsBleStatus80RegTest, MinCellVoltageWithoutCellAboveZeroIsNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor min_v, max_v, min_cell, avg;
+  bms.set_min_cell_voltage_sensor(&min_v);
+  bms.set_max_cell_voltage_sensor(&max_v);
+  bms.set_min_voltage_cell_sensor(&min_cell);
+  bms.set_average_cell_voltage_sensor(&avg);
+
+  auto frame = STATUS_FRAME_80_REG_2;
+  for (size_t i = 3; i < 3 + 16 * 2; i++) {
+    frame[i] = 0x00;  // Cell voltages 1-16 = 0 V
+  }
+  bms.decode_status_data_(frame);
+
+  EXPECT_TRUE(std::isnan(min_v.state));
+  EXPECT_TRUE(std::isnan(min_cell.state));
+  EXPECT_FLOAT_EQ(max_v.state, 0.0f);
+  EXPECT_FLOAT_EQ(avg.state, 0.0f);
+}
+
 TEST(DalyBmsBleStatus80RegTest, BalanceCurrent) {
   TestableDalyBmsBle bms;
   sensor::Sensor balance_current;
@@ -659,6 +741,34 @@ TEST(DalyBmsBleStatus80RegTest, MosfetTemperature) {
   bms.decode_status_data_(STATUS_FRAME_80_REG_2);
 
   EXPECT_NEAR(mosfet_temp.state, 15.0f, 0.1f);
+}
+
+TEST(DalyBmsBleStatus80RegTest, BoardTemperatureWithoutSensorIsNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor board_temp;
+  bms.set_board_temperature_sensor(&board_temp);
+
+  // Register 0x43 is 0x0000: no board temperature sensor connected
+  bms.decode_status_data_(STATUS_FRAME_80_REG_2);
+
+  EXPECT_TRUE(std::isnan(board_temp.state));
+}
+
+TEST(DalyBmsBleStatus80RegTest, TemperatureWithoutSensorIsNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor t1, t2;
+  bms.set_temperature_sensor(0, &t1);
+  bms.set_temperature_sensor(1, &t2);
+
+  auto frame = STATUS_FRAME_80_REG_2;
+  frame[67] = 0x00;  // Temperature 1 = 0x0000
+  frame[68] = 0x00;
+  frame[69] = 0x00;  // Temperature 2 = 0x00FF
+  frame[70] = 0xFF;
+  bms.decode_status_data_(frame);
+
+  EXPECT_TRUE(std::isnan(t1.state));
+  EXPECT_TRUE(std::isnan(t2.state));
 }
 
 TEST(DalyBmsBleStatus80RegTest, NoAlarms) {
@@ -798,6 +908,43 @@ TEST(DalyBmsBleStatus62RegTest, NoAlarms) {
   EXPECT_EQ(errors.state, "");
 }
 
+TEST(DalyBmsBleStatus62RegTest, ErrorsBitmaskHexWithoutAlarms) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors_bitmask_hex;
+  bms.set_errors_bitmask_hex_text_sensor(&errors_bitmask_hex);
+
+  bms.decode_status_data_(STATUS_FRAME_62_REG_NO_ALARMS);
+
+  EXPECT_EQ(errors_bitmask_hex.state, "0x0000000000000000");
+}
+
+TEST(DalyBmsBleStatus62RegTest, ErrorsBitmaskHex) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors_bitmask_hex;
+  bms.set_errors_bitmask_hex_text_sensor(&errors_bitmask_hex);
+
+  // Register 0x3A = 0x0100: warning, charging temperature too high
+  bms.decode_status_data_(STATUS_FRAME_62_REG_ALARM_WARN_CHARGING_TEMP_HIGH);
+
+  EXPECT_EQ(errors_bitmask_hex.state, "0x0100000000000000");
+}
+
+TEST(DalyBmsBleStatus62RegTest, ErrorsBitmaskHexKeepsBitsFarApart) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors, errors_bitmask_hex;
+  bms.set_errors_text_sensor(&errors);
+  bms.set_errors_bitmask_hex_text_sensor(&errors_bitmask_hex);
+
+  // Bits 16 and 48 can't both be represented by the float of the error_bitmask sensor
+  auto frame = STATUS_FRAME_62_REG_NO_ALARMS;
+  frame[120] = 0x01;  // Register 0x3A = 0x0001: warning, cell voltage too high
+  frame[124] = 0x01;  // Register 0x3C = 0x0001: charging MOS over-temperature warning
+  bms.decode_status_data_(frame);
+
+  EXPECT_EQ(errors_bitmask_hex.state, "0x0001000000010000");
+  EXPECT_EQ(errors.state, "Charging MOS over-temperature warning;Warning: Cell voltage too high");
+}
+
 TEST(DalyBmsBleStatus62RegTest, NullSensorsDoNotCrash) {
   TestableDalyBmsBle bms;
   bms.decode_status_data_(STATUS_FRAME_62_REG_NO_ALARMS);
@@ -854,6 +1001,18 @@ TEST(DalyBmsBleAlarmTest, WarnChargingCurrentTooHigh) {
   bms.decode_status_data_(STATUS_FRAME_62_REG_ALARM_WARN_CHARGING_CURRENT_HIGH);
 
   EXPECT_EQ(errors.state, "Warning: Charging current too high");
+}
+
+TEST(DalyBmsBleAlarmTest, DischargingCurrentTooHigh) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors;
+  bms.set_errors_text_sensor(&errors);
+
+  auto frame = STATUS_FRAME_62_REG_NO_ALARMS;
+  frame[122] = 0x0C;  // Register 0x3B = 0x000C: discharging overcurrent, level 1 and 2
+  bms.decode_status_data_(frame);
+
+  EXPECT_EQ(errors.state, "Warning: Discharging current too high;Critical: Discharging current too high");
 }
 
 TEST(DalyBmsBleAlarmTest, AfeAcquisitionChipFailure) {
@@ -1129,6 +1288,51 @@ TEST(DalyBmsBleQueueTest, BadCrcDoesNotAdvanceQueue) {
   EXPECT_EQ(bms.queue_size(), 1);
 }
 
+TEST(DalyBmsBleQueueTest, EmptyResponseIsRejected) {
+  TestableDalyBmsBle bms;
+  bms.queue_command_(0x03, 0x0000, 62);
+
+  bms.on_daly_bms_ble_data({});
+
+  EXPECT_EQ(bms.queue_size(), 1);
+}
+
+TEST(DalyBmsBleQueueTest, ShortResponsesAreRejected) {
+  TestableDalyBmsBle bms;
+  bms.queue_command_(0x03, 0x0000, 62);
+
+  bms.on_daly_bms_ble_data({0xD2});
+  bms.on_daly_bms_ble_data({0xD2, 0x03});
+  bms.on_daly_bms_ble_data({0xD2, 0x03, 0x00, 0x00});
+
+  EXPECT_EQ(bms.queue_size(), 1);
+}
+
+TEST(DalyBmsBleQueueTest, WriteAcknowledgementAdvancesQueue) {
+  TestableDalyBmsBle bms;
+  bms.queue_command_(0x06, 0x00CF, 1);
+
+  auto frame = bms.build_frame_(0x06, 0x00CF, 1);
+  bms.on_daly_bms_ble_data(std::vector<uint8_t>(frame.begin(), frame.end()));
+
+  EXPECT_EQ(bms.queue_size(), 0);
+}
+
+TEST(DalyBmsBleQueueTest, ShortWriteAcknowledgementAdvancesQueue) {
+  TestableDalyBmsBle bms;
+  bms.queue_command_(0x06, 0x00CF, 1);
+
+  // Valid CRC, but only 5 bytes instead of 8. This checks the queue only: the
+  // out of bounds read was in the debug log, which isn't compiled into the tests.
+  std::vector<uint8_t> frame = {0xD2, 0x06, 0x00};
+  auto crc = crc16(frame.data(), frame.size());
+  frame.push_back(crc >> 0);
+  frame.push_back(crc >> 8);
+  bms.on_daly_bms_ble_data(frame);
+
+  EXPECT_EQ(bms.queue_size(), 0);
+}
+
 // ── Online status tracker ─────────────────────────────────────────────────────
 
 TEST(DalyBmsBleOnlineStatusTrackerTest, ReachesThreshold) {
@@ -1267,14 +1471,16 @@ TEST(DalyBmsBlePublishDeviceUnavailableTest, SetsCellAndTempSensorsToNAN) {
 
 TEST(DalyBmsBlePublishDeviceUnavailableTest, SetsDynamicTextSensorsToOffline) {
   TestableDalyBmsBle bms;
-  text_sensor::TextSensor battery_status, errors;
+  text_sensor::TextSensor battery_status, errors, errors_bitmask_hex;
   bms.set_battery_status_text_sensor(&battery_status);
   bms.set_errors_text_sensor(&errors);
+  bms.set_errors_bitmask_hex_text_sensor(&errors_bitmask_hex);
 
   bms.publish_device_unavailable_();
 
   EXPECT_EQ(battery_status.state, "Offline");
   EXPECT_EQ(errors.state, "Offline");
+  EXPECT_EQ(errors_bitmask_hex.state, "Offline");
 }
 
 TEST(DalyBmsBlePublishDeviceUnavailableTest, LeavesStaticTextSensorsUnchanged) {
@@ -1295,6 +1501,30 @@ TEST(DalyBmsBlePublishDeviceUnavailableTest, NullSensorsDoNotCrash) {
   TestableDalyBmsBle bms;
 
   EXPECT_NO_FATAL_FAILURE(bms.publish_device_unavailable_());
+}
+
+TEST(DalyBmsBlePublishDeviceUnavailableTest, InvalidatesBinarySensors) {
+  TestableDalyBmsBle bms;
+  binary_sensor::BinarySensor online, balancing, charging, discharging, precharging;
+  bms.set_online_status_binary_sensor(&online);
+  bms.set_balancing_binary_sensor(&balancing);
+  bms.set_charging_binary_sensor(&charging);
+  bms.set_discharging_binary_sensor(&discharging);
+  bms.set_precharging_binary_sensor(&precharging);
+  const std::vector<binary_sensor::BinarySensor *> binary_sensors = {&balancing, &charging, &discharging, &precharging};
+
+  online.publish_state(true);
+  for (auto *binary_sensor : binary_sensors) {
+    binary_sensor->publish_state(true);
+  }
+
+  bms.publish_device_unavailable_();
+
+  EXPECT_TRUE(online.has_state());
+  EXPECT_FALSE(online.state);
+  for (size_t i = 0; i < binary_sensors.size(); i++) {
+    EXPECT_FALSE(binary_sensors[i]->has_state()) << "binary sensor index " << i;
+  }
 }
 
 }  // namespace esphome::daly_bms_ble::testing

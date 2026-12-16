@@ -15,7 +15,7 @@ TEST(DalyBmsBleEssDlBmsCellsTest, WrongFrameSizeIsRejected) {
   sensor::Sensor voltage;
   bms.set_total_voltage_sensor(&voltage);
 
-  bms.decode_p81_cells_data_(P81_BALANCER_SWITCH_FRAME_ON);
+  bms.decode_p81_cells_data_(P81_REGISTER_0X00CF_FRAME);
 
   EXPECT_FALSE(voltage.has_state());
 }
@@ -105,6 +105,30 @@ TEST(DalyBmsBleEssDlBmsCellsTest, MinMaxAvgDeltaCellVoltage) {
   EXPECT_FLOAT_EQ(max_cell.state, 16.0f);
 }
 
+TEST(DalyBmsBleEssDlBmsCellsTest, CellStatisticsWithoutCellsAreNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor min_v, max_v, delta, min_cell, max_cell, avg;
+  bms.set_min_cell_voltage_sensor(&min_v);
+  bms.set_max_cell_voltage_sensor(&max_v);
+  bms.set_delta_cell_voltage_sensor(&delta);
+  bms.set_min_voltage_cell_sensor(&min_cell);
+  bms.set_max_voltage_cell_sensor(&max_cell);
+  bms.set_average_cell_voltage_sensor(&avg);
+
+  auto frame = P81_CELLS_FRAME;
+  const size_t cell_count = 3 + 0x3C * 2;
+  frame[cell_count] = 0x00;  // Cell count = 0
+  frame[cell_count + 1] = 0x00;
+  bms.decode_p81_cells_data_(frame);
+
+  EXPECT_TRUE(std::isnan(min_v.state));
+  EXPECT_TRUE(std::isnan(max_v.state));
+  EXPECT_TRUE(std::isnan(delta.state));
+  EXPECT_TRUE(std::isnan(min_cell.state));
+  EXPECT_TRUE(std::isnan(max_cell.state));
+  EXPECT_TRUE(std::isnan(avg.state));
+}
+
 TEST(DalyBmsBleEssDlBmsCellsTest, FourTemperaturesAt22Celsius) {
   TestableDalyBmsBle bms;
   sensor::Sensor t1, t2, t3, t4;
@@ -119,6 +143,24 @@ TEST(DalyBmsBleEssDlBmsCellsTest, FourTemperaturesAt22Celsius) {
   EXPECT_NEAR(t2.state, 22.0f, 0.1f);
   EXPECT_NEAR(t3.state, 22.0f, 0.1f);
   EXPECT_NEAR(t4.state, 22.0f, 0.1f);
+}
+
+TEST(DalyBmsBleEssDlBmsCellsTest, TemperatureWithoutSensorIsNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor t1, t2;
+  bms.set_temperature_sensor(0, &t1);
+  bms.set_temperature_sensor(1, &t2);
+
+  auto frame = P81_CELLS_FRAME;
+  const size_t t1_offset = 3 + 0x30 * 2;
+  frame[t1_offset] = 0x00;  // Temperature 1 = 0x0000
+  frame[t1_offset + 1] = 0x00;
+  frame[t1_offset + 2] = 0x00;  // Temperature 2 = 0x00FF
+  frame[t1_offset + 3] = 0xFF;
+  bms.decode_p81_cells_data_(frame);
+
+  EXPECT_TRUE(std::isnan(t1.state));
+  EXPECT_TRUE(std::isnan(t2.state));
 }
 
 TEST(DalyBmsBleEssDlBmsCellsTest, PowerCalculation) {
@@ -160,7 +202,7 @@ TEST(DalyBmsBleEssDlBmsStatusTest, WrongFrameSizeIsRejected) {
   text_sensor::TextSensor status;
   bms.set_battery_status_text_sensor(&status);
 
-  bms.decode_p81_status_data_(P81_BALANCER_SWITCH_FRAME_ON);
+  bms.decode_p81_status_data_(P81_REGISTER_0X00CF_FRAME);
 
   EXPECT_EQ(status.state, "");
 }
@@ -173,6 +215,22 @@ TEST(DalyBmsBleEssDlBmsStatusTest, BatteryStatusDischarging) {
   bms.decode_p81_status_data_(P81_STATUS_FRAME);
 
   EXPECT_EQ(status.state, "Discharging");
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, BatteryStatusOfEveryValue) {
+  const std::vector<std::pair<uint8_t, std::string>> cases = {
+      {0, "Idle"}, {1, "Charging"}, {2, "Discharging"}, {3, "Unknown"}, {0xFF, "Unknown"}};
+  for (const auto &[value, expected] : cases) {
+    TestableDalyBmsBle bms;
+    text_sensor::TextSensor status;
+    bms.set_battery_status_text_sensor(&status);
+
+    auto frame = P81_STATUS_FRAME;
+    frame[3 + (0x48 - 0x41) * 2 + 1] = value;  // Charge/discharge status (reg 0x48), low byte
+    bms.decode_p81_status_data_(frame);
+
+    EXPECT_EQ(status.state, expected) << "status " << int(value);
+  }
 }
 
 TEST(DalyBmsBleEssDlBmsStatusTest, CapacityRemaining) {
@@ -237,6 +295,74 @@ TEST(DalyBmsBleEssDlBmsStatusTest, BoardTemperature) {
   EXPECT_NEAR(board_temp.state, 30.0f, 0.1f);
 }
 
+TEST(DalyBmsBleEssDlBmsStatusTest, TemperaturesWithoutSensorAreNan) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor mosfet_temp, board_temp;
+  bms.set_mosfet_temperature_sensor(&mosfet_temp);
+  bms.set_board_temperature_sensor(&board_temp);
+
+  auto frame = P81_STATUS_FRAME;
+  const size_t mosfet_offset = 3 + (0x5A - 0x41) * 2;
+  frame[mosfet_offset] = 0x00;  // MOSFET temperature = 0x0000
+  frame[mosfet_offset + 1] = 0x00;
+  frame[mosfet_offset + 2] = 0x00;  // Board temperature = 0x00FF
+  frame[mosfet_offset + 3] = 0xFF;
+  bms.decode_p81_status_data_(frame);
+
+  EXPECT_TRUE(std::isnan(mosfet_temp.state));
+  EXPECT_TRUE(std::isnan(board_temp.state));
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, FaultStatusOfCapture) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors;
+  bms.set_errors_text_sensor(&errors);
+
+  // Fault status 3 (reg 0x68) = 0x0080
+  bms.decode_p81_status_data_(P81_STATUS_FRAME);
+
+  EXPECT_EQ(errors.state, "Internal network communication module failure");
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, ErrorsBitmaskHexOfCapture) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors_bitmask_hex;
+  bms.set_errors_bitmask_hex_text_sensor(&errors_bitmask_hex);
+
+  // Fault status 3 (reg 0x68) = 0x0080, published in the D2 layout of register 0x3C (bytes swapped)
+  bms.decode_p81_status_data_(P81_STATUS_FRAME);
+
+  EXPECT_EQ(errors_bitmask_hex.state, "0x0000000080000000");
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, ErrorBitmaskIsNotPublished) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor error_bitmask;
+  bms.set_error_bitmask_sensor(&error_bitmask);
+
+  bms.decode_p81_status_data_(P81_STATUS_FRAME);
+
+  EXPECT_FALSE(error_bitmask.has_state());
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, FaultStatusUsesSwappedBytes) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor errors;
+  bms.set_errors_text_sensor(&errors);
+
+  auto frame = P81_STATUS_FRAME;
+  const size_t fault_1 = 3 + (0x66 - 0x41) * 2;
+  const size_t fault_3 = 3 + (0x68 - 0x41) * 2;
+  frame[fault_1] = 0x01;  // Fault status 1 = 0x0101
+  frame[fault_1 + 1] = 0x01;
+  frame[fault_3] = 0x01;  // Fault status 3 = 0x0100
+  frame[fault_3 + 1] = 0x00;
+  bms.decode_p81_status_data_(frame);
+
+  EXPECT_EQ(errors.state, "Charging MOS over-temperature warning;Warning: Cell voltage too high;"
+                          "Warning: Charging temperature too high");
+}
+
 TEST(DalyBmsBleEssDlBmsStatusTest, MaxBatteryTemperature) {
   TestableDalyBmsBle bms;
   sensor::Sensor max_temp;
@@ -297,6 +423,63 @@ TEST(DalyBmsBleEssDlBmsStatusTest, Energy) {
   EXPECT_FLOAT_EQ(energy.state, 0.0f);
 }
 
+TEST(DalyBmsBleEssDlBmsStatusTest, AdditionalValuesOfCapture) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor remaining_range, temperature_difference, rsoc, wakeup_source;
+  binary_sensor::BinarySensor heating, fan, charger_detected, load_detected;
+  bms.set_remaining_range_sensor(&remaining_range);
+  bms.set_temperature_difference_sensor(&temperature_difference);
+  bms.set_rsoc_sensor(&rsoc);
+  bms.set_wakeup_source_sensor(&wakeup_source);
+  bms.set_heating_binary_sensor(&heating);
+  bms.set_fan_binary_sensor(&fan);
+  bms.set_charger_detected_binary_sensor(&charger_detected);
+  bms.set_load_detected_binary_sensor(&load_detected);
+
+  bms.decode_p81_status_data_(P81_STATUS_FRAME);
+
+  EXPECT_TRUE(std::isnan(remaining_range.state));  // 0xFFFF: not available
+  EXPECT_FLOAT_EQ(temperature_difference.state, 0.0f);
+  EXPECT_NEAR(rsoc.state, 86.3f, 0.01f);
+  EXPECT_FLOAT_EQ(wakeup_source.state, 17.0f);
+  EXPECT_FALSE(heating.state);
+  EXPECT_FALSE(fan.state);
+  EXPECT_FALSE(charger_detected.state);
+  EXPECT_FALSE(load_detected.state);
+}
+
+TEST(DalyBmsBleEssDlBmsStatusTest, AdditionalValuesSet) {
+  TestableDalyBmsBle bms;
+  sensor::Sensor remaining_range, temperature_difference;
+  binary_sensor::BinarySensor heating, fan, charger_detected, load_detected;
+  bms.set_remaining_range_sensor(&remaining_range);
+  bms.set_temperature_difference_sensor(&temperature_difference);
+  bms.set_heating_binary_sensor(&heating);
+  bms.set_fan_binary_sensor(&fan);
+  bms.set_charger_detected_binary_sensor(&charger_detected);
+  bms.set_load_detected_binary_sensor(&load_detected);
+
+  auto frame = P81_STATUS_FRAME;
+  auto set_register = [&frame](uint8_t reg, uint16_t value) {
+    frame[3 + (reg - 0x41) * 2] = value >> 8;
+    frame[4 + (reg - 0x41) * 2] = value & 0xFF;
+  };
+  set_register(0x47, 3);     // Temperature difference = 3 °C
+  set_register(0x49, 1);     // Charger detected
+  set_register(0x4A, 1);     // Load detected
+  set_register(0x55, 1);     // Heating MOSFET on
+  set_register(0x56, 1);     // Fan MOSFET on
+  set_register(0x5E, 1234);  // Remaining range = 123.4 km
+  bms.decode_p81_status_data_(frame);
+
+  EXPECT_FLOAT_EQ(temperature_difference.state, 3.0f);
+  EXPECT_NEAR(remaining_range.state, 123.4f, 0.01f);
+  EXPECT_TRUE(heating.state);
+  EXPECT_TRUE(fan.state);
+  EXPECT_TRUE(charger_detected.state);
+  EXPECT_TRUE(load_detected.state);
+}
+
 TEST(DalyBmsBleEssDlBmsStatusTest, DispatchedViaOnData) {
   TestableDalyBmsBle bms;
   bms.set_protocol_version(0x81);
@@ -309,33 +492,153 @@ TEST(DalyBmsBleEssDlBmsStatusTest, DispatchedViaOnData) {
   EXPECT_NEAR(capacity.state, 271.2f, 0.01f);
 }
 
-// ── Balancer switch frame (reg 0x00CF) ───────────────────────────────────────
+// ── Settings frame (reg 0x0100-0x0150) ───────────────────────────────────────
 
-TEST(DalyBmsBleEssDlBmsBalancerSwitchTest, SwitchOn) {
+TEST(DalyBmsBleEssDlBmsSettingsTest, NullEntitiesDoNotCrash) {
+  TestableDalyBmsBle bms;
+  bms.decode_p81_settings_data_(P81_SETTINGS_FRAME);
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, WrongFrameSizeIsRejected) {
   TestableDalyBmsBle bms;
   TestSwitch balancer;
   bms.set_balancer_switch(&balancer);
 
-  bms.decode_balancer_switch_data_(P81_BALANCER_SWITCH_FRAME_ON);
+  bms.decode_p81_settings_data_(P81_REGISTER_0X00CF_FRAME);
+
+  EXPECT_FALSE(balancer.state);
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, Switches) {
+  TestableDalyBmsBle bms;
+  TestSwitch balancer, charging, discharging;
+  bms.set_balancer_switch(&balancer);
+  bms.set_charging_switch(&charging);
+  bms.set_discharging_switch(&discharging);
+
+  bms.decode_p81_settings_data_(P81_SETTINGS_FRAME);
 
   EXPECT_TRUE(balancer.state);
+  EXPECT_TRUE(charging.state);
+  EXPECT_TRUE(discharging.state);
 }
 
-TEST(DalyBmsBleEssDlBmsBalancerSwitchTest, NullSwitchDoesNotCrash) {
+TEST(DalyBmsBleEssDlBmsSettingsTest, NumbersUseP81Registers) {
   TestableDalyBmsBle bms;
-  bms.decode_balancer_switch_data_(P81_BALANCER_SWITCH_FRAME_ON);
+  TestNumber boards, cells, temps, battery_type, reference, soc, balancing_voltage, balancing_difference;
+  bms.register_settings_number(0x0102, &boards, 1.0f, 0.0f);
+  bms.register_settings_number(0x0103, &cells, 1.0f, 0.0f);
+  bms.register_settings_number(0x0106, &temps, 1.0f, 0.0f);
+  bms.register_settings_number(0x0113, &battery_type, 1.0f, 0.0f);
+  bms.register_settings_number(0x0114, &reference, 1.0f, 0.0f);
+  bms.register_settings_number(0x0116, &soc, 10.0f, 0.0f);
+  bms.register_settings_number(0x011A, &balancing_voltage, 1.0f, 0.0f);
+  bms.register_settings_number(0x011B, &balancing_difference, 1.0f, 0.0f);
+
+  bms.decode_p81_settings_data_(P81_SETTINGS_FRAME);
+
+  EXPECT_FLOAT_EQ(boards.state, 1.0f);
+  EXPECT_FLOAT_EQ(cells.state, 16.0f);
+  EXPECT_FLOAT_EQ(temps.state, 4.0f);
+  EXPECT_FLOAT_EQ(battery_type.state, 0.0f);
+  EXPECT_FLOAT_EQ(reference.state, 3200.0f);
+  EXPECT_NEAR(soc.state, 83.4f, 0.01f);
+  EXPECT_FLOAT_EQ(balancing_voltage.state, 3400.0f);
+  EXPECT_FLOAT_EQ(balancing_difference.state, 20.0f);
 }
 
-TEST(DalyBmsBleEssDlBmsBalancerSwitchTest, DispatchedViaOnData) {
+TEST(DalyBmsBleEssDlBmsSettingsTest, AlarmThresholdsAndSleepTimeOfFrame1) {
+  TestableDalyBmsBle bms;
+  TestNumber sleep, cell_ov_warning, cell_ov_alarm, total_uv_warning, charging_oc_warning, charging_ot_warning;
+  bms.register_settings_number(0x0115, &sleep, 1.0f, 0.0f);
+  bms.register_settings_number(0x0130, &cell_ov_warning, 1.0f, 0.0f);
+  bms.register_settings_number(0x0131, &cell_ov_alarm, 1.0f, 0.0f);
+  bms.register_settings_number(0x013C, &total_uv_warning, 10.0f, 0.0f);
+  bms.register_settings_number(0x0140, &charging_oc_warning, 10.0f, 30000.0f);
+  bms.register_settings_number(0x014A, &charging_ot_warning, 1.0f, 40.0f);
+
+  bms.decode_p81_settings_data_(P81_SETTINGS_FRAME);
+
+  EXPECT_FLOAT_EQ(sleep.state, 65535.0f);
+  EXPECT_FLOAT_EQ(cell_ov_warning.state, 3450.0f);
+  EXPECT_FLOAT_EQ(cell_ov_alarm.state, 3550.0f);
+  EXPECT_NEAR(total_uv_warning.state, 45.6f, 0.01f);
+  EXPECT_NEAR(charging_oc_warning.state, -160.0f, 0.01f);
+  EXPECT_FLOAT_EQ(charging_ot_warning.state, 50.0f);
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, AlarmThresholdsOfFrame2) {
+  TestableDalyBmsBle bms;
+  TestNumber discharging_ot_warning, discharging_ut_warning, cell_diff_alarm, temp_diff_warning, frame1_number;
+  bms.register_settings_number(0x0152, &discharging_ot_warning, 1.0f, 40.0f);
+  bms.register_settings_number(0x0156, &discharging_ut_warning, 1.0f, 40.0f);
+  bms.register_settings_number(0x015B, &cell_diff_alarm, 1.0f, 0.0f);
+  bms.register_settings_number(0x015E, &temp_diff_warning, 1.0f, 0.0f);
+  bms.register_settings_number(0x0130, &frame1_number, 1.0f, 0.0f);
+
+  bms.decode_p81_settings2_data_(P81_SETTINGS2_FRAME);
+
+  EXPECT_FLOAT_EQ(discharging_ot_warning.state, 50.0f);
+  EXPECT_FLOAT_EQ(discharging_ut_warning.state, -15.0f);
+  EXPECT_FLOAT_EQ(cell_diff_alarm.state, 500.0f);
+  EXPECT_FLOAT_EQ(temp_diff_warning.state, 10.0f);
+  EXPECT_FALSE(frame1_number.has_state());
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, WrongFrame2SizeIsRejected) {
+  TestableDalyBmsBle bms;
+  TestNumber cell_diff_alarm;
+  bms.register_settings_number(0x015B, &cell_diff_alarm, 1.0f, 0.0f);
+
+  bms.decode_p81_settings2_data_(P81_SETTINGS_FRAME);
+
+  EXPECT_FALSE(cell_diff_alarm.has_state());
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, Frame2DispatchedViaOnData) {
+  TestableDalyBmsBle bms;
+  bms.set_protocol_version(0x81);
+  TestNumber cell_diff_alarm;
+  bms.register_settings_number(0x015B, &cell_diff_alarm, 1.0f, 0.0f);
+
+  bms.queue_command_(0x03, 0x0151, 0x27);
+  bms.on_daly_bms_ble_data(P81_SETTINGS2_FRAME);
+
+  EXPECT_FLOAT_EQ(cell_diff_alarm.state, 500.0f);
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, UnsupportedNumberIsNotPublished) {
+  TestableDalyBmsBle bms;
+  TestNumber rated_capacity;
+  bms.register_settings_number(DALY_REGISTER_UNSUPPORTED, &rated_capacity, 10.0f, 0.0f);
+
+  bms.decode_p81_settings_data_(P81_SETTINGS_FRAME);
+
+  EXPECT_FALSE(rated_capacity.has_state());
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, DispatchedViaOnData) {
+  TestableDalyBmsBle bms;
+  bms.set_protocol_version(0x81);
+  TestSwitch charging;
+  bms.set_charging_switch(&charging);
+
+  bms.queue_command_(0x03, 0x0100, 0x51);
+  bms.on_daly_bms_ble_data(P81_SETTINGS_FRAME);
+
+  EXPECT_TRUE(charging.state);
+}
+
+TEST(DalyBmsBleEssDlBmsSettingsTest, Register0x00CFDoesNotPublishBalancer) {
   TestableDalyBmsBle bms;
   bms.set_protocol_version(0x81);
   TestSwitch balancer;
   bms.set_balancer_switch(&balancer);
 
   bms.queue_command_(0x03, 0x00CF, 1);
-  bms.on_daly_bms_ble_data(P81_BALANCER_SWITCH_FRAME_ON);
+  bms.on_daly_bms_ble_data(P81_REGISTER_0X00CF_FRAME);
 
-  EXPECT_TRUE(balancer.state);
+  EXPECT_FALSE(balancer.state);
 }
 
 // ── Version frame (reg 0x0178-0x01C1) ────────────────────────────────────────
@@ -350,7 +653,7 @@ TEST(DalyBmsBleEssDlBmsVersionTest, WrongFrameSizeIsRejected) {
   text_sensor::TextSensor sw_version;
   bms.set_software_version_text_sensor(&sw_version);
 
-  bms.decode_p81_version_data_(P81_BALANCER_SWITCH_FRAME_ON);
+  bms.decode_p81_version_data_(P81_REGISTER_0X00CF_FRAME);
 
   EXPECT_EQ(sw_version.state, "");
 }
@@ -362,7 +665,7 @@ TEST(DalyBmsBleEssDlBmsVersionTest, SoftwareVersion) {
 
   bms.decode_p81_version_data_(P81_VERSION_FRAME);
 
-  EXPECT_EQ(sw_version.state, "41_260321_0323ESS-DL-BMS");
+  EXPECT_EQ(sw_version.state, "41_260321_0323");
 }
 
 TEST(DalyBmsBleEssDlBmsVersionTest, HardwareVersion) {
@@ -372,7 +675,17 @@ TEST(DalyBmsBleEssDlBmsVersionTest, HardwareVersion) {
 
   bms.decode_p81_version_data_(P81_VERSION_FRAME);
 
-  EXPECT_EQ(hw_version.state, "ESS41_0323");
+  EXPECT_EQ(hw_version.state, "ESS-DL-BMS");
+}
+
+TEST(DalyBmsBleEssDlBmsVersionTest, PlatformVersion) {
+  TestableDalyBmsBle bms;
+  text_sensor::TextSensor platform_version;
+  bms.set_platform_version_text_sensor(&platform_version);
+
+  bms.decode_p81_version_data_(P81_VERSION_FRAME);
+
+  EXPECT_EQ(platform_version.state, "ESS41_0323");
 }
 
 TEST(DalyBmsBleEssDlBmsVersionTest, DispatchedViaOnData) {
@@ -384,7 +697,7 @@ TEST(DalyBmsBleEssDlBmsVersionTest, DispatchedViaOnData) {
   bms.queue_command_(0x03, 0x0178, 74);  // reg 0x0178-0x01C1
   bms.on_daly_bms_ble_data(P81_VERSION_FRAME);
 
-  EXPECT_EQ(sw_version.state, "41_260321_0323ESS-DL-BMS");
+  EXPECT_EQ(sw_version.state, "41_260321_0323");
 }
 
 // ── Request frames (TX) ──────────────────────────────────────────────────────

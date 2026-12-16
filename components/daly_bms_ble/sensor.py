@@ -1,3 +1,5 @@
+import logging
+
 import esphome.codegen as cg
 from esphome.components import sensor
 import esphome.config_validation as cv
@@ -7,6 +9,7 @@ from esphome.const import (
     CONF_POWER,
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_CURRENT,
+    DEVICE_CLASS_DISTANCE,
     DEVICE_CLASS_EMPTY,
     DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_POWER,
@@ -19,13 +22,21 @@ from esphome.const import (
     UNIT_AMPERE,
     UNIT_CELSIUS,
     UNIT_EMPTY,
+    UNIT_KILOMETER,
     UNIT_PERCENT,
     UNIT_VOLT,
     UNIT_WATT,
     UNIT_WATT_HOURS,
 )
 
-from . import CONF_DALY_BMS_BLE_ID, DALY_BMS_BLE_COMPONENT_SCHEMA
+from . import (
+    CONF_DALY_BMS_BLE_ID,
+    DALY_BMS_BLE_COMPONENT_SCHEMA,
+    PROTOCOL_VERSION_D2,
+    PROTOCOL_VERSION_P81,
+    validate_protocol_support,
+)
+from .text_sensor import CONF_ERRORS_BITMASK_HEX
 
 DEPENDENCIES = ["daly_bms_ble"]
 
@@ -51,6 +62,10 @@ CONF_BALANCE_CURRENT = "balance_current"
 CONF_MOSFET_TEMPERATURE = "mosfet_temperature"
 CONF_BOARD_TEMPERATURE = "board_temperature"
 CONF_MAX_BATTERY_TEMPERATURE = "max_battery_temperature"
+CONF_REMAINING_RANGE = "remaining_range"
+CONF_TEMPERATURE_DIFFERENCE = "temperature_difference"
+CONF_RSOC = "rsoc"
+CONF_WAKEUP_SOURCE = "wakeup_source"
 CONF_MAX_BATTERY_TEMPERATURE_PROBE = "max_battery_temperature_probe"
 CONF_MIN_BATTERY_TEMPERATURE = "min_battery_temperature"
 CONF_MIN_BATTERY_TEMPERATURE_PROBE = "min_battery_temperature_probe"
@@ -248,6 +263,35 @@ SENSOR_DEFS = {
         "device_class": DEVICE_CLASS_ENERGY,
         "state_class": STATE_CLASS_TOTAL_INCREASING,
     },
+    CONF_REMAINING_RANGE: {
+        "unit_of_measurement": UNIT_KILOMETER,
+        "icon": "mdi:map-marker-distance",
+        "accuracy_decimals": 1,
+        "device_class": DEVICE_CLASS_DISTANCE,
+        "state_class": STATE_CLASS_MEASUREMENT,
+    },
+    CONF_TEMPERATURE_DIFFERENCE: {
+        "unit_of_measurement": UNIT_CELSIUS,
+        "icon": "mdi:thermometer-lines",
+        "accuracy_decimals": 0,
+        "device_class": DEVICE_CLASS_EMPTY,
+        "state_class": STATE_CLASS_MEASUREMENT,
+    },
+    CONF_RSOC: {
+        "unit_of_measurement": UNIT_PERCENT,
+        "icon": "mdi:battery-50",
+        "accuracy_decimals": 1,
+        "device_class": DEVICE_CLASS_EMPTY,
+        "state_class": STATE_CLASS_MEASUREMENT,
+    },
+    # Raw value: its encoding isn't confirmed (an ESS-DL-BMS reports 17)
+    CONF_WAKEUP_SOURCE: {
+        "unit_of_measurement": UNIT_EMPTY,
+        "icon": "mdi:alarm",
+        "accuracy_decimals": 0,
+        "device_class": DEVICE_CLASS_EMPTY,
+        "entity_category": ENTITY_CATEGORY_DIAGNOSTIC,
+    },
 }
 
 _CELL_VOLTAGE_SCHEMA = sensor.sensor_schema(
@@ -266,16 +310,52 @@ _TEMPERATURE_SCHEMA = sensor.sensor_schema(
     state_class=STATE_CLASS_MEASUREMENT,
 )
 
-CONFIG_SCHEMA = DALY_BMS_BLE_COMPONENT_SCHEMA.extend(
-    {
-        **{
-            cv.Optional(key): sensor.sensor_schema(**kwargs)
-            for key, kwargs in SENSOR_DEFS.items()
-        },
-        **{cv.Optional(key): _TEMPERATURE_SCHEMA for key in TEMPERATURES},
-        **{cv.Optional(key): _CELL_VOLTAGE_SCHEMA for key in CELLS},
-    }
+_LOGGER = logging.getLogger(__name__)
+
+
+def _warn_deprecated_error_bitmask(config):
+    # The float of the sensor holds only 24 bits exactly, so the 64-bit bitmask loses bits.
+    # Remove before 2027.6.0
+    if CONF_ERROR_BITMASK in config:
+        _LOGGER.warning(
+            "[daly_bms_ble] '%s' is deprecated, use the '%s' text sensor. "
+            "Will be removed in 2027.6.0",
+            CONF_ERROR_BITMASK,
+            CONF_ERRORS_BITMASK_HEX,
+        )
+    return config
+
+
+CONFIG_SCHEMA = cv.All(
+    DALY_BMS_BLE_COMPONENT_SCHEMA.extend(
+        {
+            **{
+                cv.Optional(key): sensor.sensor_schema(**kwargs)
+                for key, kwargs in SENSOR_DEFS.items()
+            },
+            **{cv.Optional(key): _TEMPERATURE_SCHEMA for key in TEMPERATURES},
+            **{cv.Optional(key): _CELL_VOLTAGE_SCHEMA for key in CELLS},
+        }
+    ),
+    _warn_deprecated_error_bitmask,
 )
+
+# Sensors that only one protocol provides. All others are provided by both.
+# D2 status frames hold 32 cell voltages, p81 frames 48.
+# The p81 alarm registers (0x00A4-0x00AD) aren't decoded yet.
+SENSOR_PROTOCOLS = {
+    CONF_ERROR_BITMASK: (PROTOCOL_VERSION_D2,),
+    CONF_ENERGY: (PROTOCOL_VERSION_P81,),
+    CONF_REMAINING_RANGE: (PROTOCOL_VERSION_P81,),
+    CONF_TEMPERATURE_DIFFERENCE: (PROTOCOL_VERSION_P81,),
+    CONF_RSOC: (PROTOCOL_VERSION_P81,),
+    CONF_WAKEUP_SOURCE: (PROTOCOL_VERSION_P81,),
+    CONF_MAX_BATTERY_TEMPERATURE_PROBE: (PROTOCOL_VERSION_P81,),
+    CONF_MIN_BATTERY_TEMPERATURE_PROBE: (PROTOCOL_VERSION_P81,),
+    **dict.fromkeys(CELLS[32:], (PROTOCOL_VERSION_P81,)),
+}
+
+FINAL_VALIDATE_SCHEMA = validate_protocol_support(SENSOR_PROTOCOLS)
 
 
 async def to_code(config):

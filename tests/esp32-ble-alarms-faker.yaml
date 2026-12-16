@@ -373,7 +373,7 @@ esphome:
   min_version: 2024.6.0
   project:
     name: "syssi.esphome-daly-bms"
-    version: 1.4.0
+    version: 1.5.0
 
 esp32:
   board: wemos_d1_mini32
@@ -412,14 +412,10 @@ daly_bms_ble:
     update_interval: 10s
     response_timeout: 3s
 
-sensor:
-  - platform: daly_bms_ble
-    daly_bms_ble_id: bms0
-    error_bitmask:
-      name: "error bitmask"
-
 text_sensor:
   - platform: daly_bms_ble
     daly_bms_ble_id: bms0
     errors:
       name: "errors"
+    errors_bitmask_hex:
+      name: "errors bitmask hex"

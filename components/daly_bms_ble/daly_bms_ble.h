@@ -7,7 +7,7 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
-#include <map>
+#include <vector>
 
 #ifdef USE_ESP32
 #include "esphome/components/ble_client/ble_client.h"
@@ -20,6 +20,13 @@ namespace esphome::daly_bms_ble {
 #ifdef USE_ESP32
 namespace espbt = esphome::esp32_ble_tracker;
 #endif
+
+static constexpr uint8_t DALY_PROTOCOL_D2 = 0xD2;
+static constexpr uint8_t DALY_PROTOCOL_P81 = 0x81;
+
+// Register address of an entity that the selected protocol doesn't provide.
+// Must match REGISTER_UNSUPPORTED in __init__.py.
+static constexpr uint16_t DALY_REGISTER_UNSUPPORTED = 0xFFFF;
 
 class DalyBmsBle :
 #ifdef USE_ESP32
@@ -107,32 +114,48 @@ class DalyBmsBle :
   void set_min_battery_temperature_probe_sensor(sensor::Sensor *s) { min_battery_temperature_probe_sensor_ = s; }
   void set_energy_sensor(sensor::Sensor *s) { energy_sensor_ = s; }
   void set_precharging_binary_sensor(binary_sensor::BinarySensor *s) { precharging_binary_sensor_ = s; }
+  void set_remaining_range_sensor(sensor::Sensor *s) { remaining_range_sensor_ = s; }
+  void set_temperature_difference_sensor(sensor::Sensor *s) { temperature_difference_sensor_ = s; }
+  void set_rsoc_sensor(sensor::Sensor *s) { rsoc_sensor_ = s; }
+  void set_heating_binary_sensor(binary_sensor::BinarySensor *s) { heating_binary_sensor_ = s; }
+  void set_fan_binary_sensor(binary_sensor::BinarySensor *s) { fan_binary_sensor_ = s; }
+  void set_charger_detected_binary_sensor(binary_sensor::BinarySensor *s) { charger_detected_binary_sensor_ = s; }
+  void set_load_detected_binary_sensor(binary_sensor::BinarySensor *s) { load_detected_binary_sensor_ = s; }
+  void set_wakeup_source_sensor(sensor::Sensor *s) { wakeup_source_sensor_ = s; }
 
   void set_battery_status_text_sensor(text_sensor::TextSensor *battery_status_text_sensor) {
     battery_status_text_sensor_ = battery_status_text_sensor;
   }
   void set_errors_text_sensor(text_sensor::TextSensor *errors_text_sensor) { errors_text_sensor_ = errors_text_sensor; }
+  void set_errors_bitmask_hex_text_sensor(text_sensor::TextSensor *errors_bitmask_hex_text_sensor) {
+    errors_bitmask_hex_text_sensor_ = errors_bitmask_hex_text_sensor;
+  }
   void set_software_version_text_sensor(text_sensor::TextSensor *software_version_text_sensor) {
     software_version_text_sensor_ = software_version_text_sensor;
   }
   void set_hardware_version_text_sensor(text_sensor::TextSensor *hardware_version_text_sensor) {
     hardware_version_text_sensor_ = hardware_version_text_sensor;
   }
+  void set_platform_version_text_sensor(text_sensor::TextSensor *platform_version_text_sensor) {
+    platform_version_text_sensor_ = platform_version_text_sensor;
+  }
 
   void set_balancer_switch(switch_::Switch *balancer_switch) { balancer_switch_ = balancer_switch; }
   void set_charging_switch(switch_::Switch *charging_switch) { charging_switch_ = charging_switch; }
   void set_discharging_switch(switch_::Switch *discharging_switch) { discharging_switch_ = discharging_switch; }
   void set_protocol_version(uint8_t protocol_version) { protocol_version_ = protocol_version; }
+  uint8_t get_protocol_version() const { return protocol_version_; }
 
+  // address: register of the configured protocol
   void register_settings_number(uint16_t address, number::Number *number, float factor, float offset) {
-    this->settings_numbers_[address] = {number, factor, offset};
+    this->settings_numbers_.push_back({address, number, factor, offset});
   }
   void send_command(uint8_t function, uint16_t address, uint16_t value);
+  void write_register(uint16_t address, uint16_t value) { send_command(0x06, address, value); }
   void set_response_timeout(uint32_t ms) { queue_.set_timeout_ms(ms); }
 #ifdef USE_ESP32
   void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                            esp_ble_gattc_cb_param_t *param) override;
-  void write_register(uint16_t address, uint16_t value) { send_command(0x06, address, value); }
 #endif
 
   void on_daly_bms_ble_data(const std::vector<uint8_t> &data);
@@ -171,22 +194,33 @@ class DalyBmsBle :
   sensor::Sensor *min_battery_temperature_probe_sensor_{nullptr};
   sensor::Sensor *energy_sensor_{nullptr};
   binary_sensor::BinarySensor *precharging_binary_sensor_{nullptr};
+  sensor::Sensor *remaining_range_sensor_{nullptr};
+  sensor::Sensor *temperature_difference_sensor_{nullptr};
+  sensor::Sensor *rsoc_sensor_{nullptr};
+  binary_sensor::BinarySensor *heating_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *fan_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *charger_detected_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *load_detected_binary_sensor_{nullptr};
+  sensor::Sensor *wakeup_source_sensor_{nullptr};
 
   switch_::Switch *balancer_switch_{nullptr};
   switch_::Switch *charging_switch_{nullptr};
   switch_::Switch *discharging_switch_{nullptr};
 
   struct SettingsNumber {
+    uint16_t address;
     number::Number *number;
     float factor;
     float offset;
   };
-  std::map<uint16_t, SettingsNumber> settings_numbers_;
+  std::vector<SettingsNumber> settings_numbers_;
 
   text_sensor::TextSensor *battery_status_text_sensor_{nullptr};
   text_sensor::TextSensor *errors_text_sensor_{nullptr};
+  text_sensor::TextSensor *errors_bitmask_hex_text_sensor_{nullptr};
   text_sensor::TextSensor *software_version_text_sensor_{nullptr};
   text_sensor::TextSensor *hardware_version_text_sensor_{nullptr};
+  text_sensor::TextSensor *platform_version_text_sensor_{nullptr};
 
   struct Cell {
     sensor::Sensor *cell_voltage_sensor_{nullptr};
@@ -266,10 +300,14 @@ class DalyBmsBle :
   void decode_p81_cells_data_(const std::vector<uint8_t> &data);
   void decode_p81_status_data_(const std::vector<uint8_t> &data);
   void decode_p81_version_data_(const std::vector<uint8_t> &data);
+  void decode_p81_settings_data_(const std::vector<uint8_t> &data);
+  void decode_p81_settings2_data_(const std::vector<uint8_t> &data);
+  void publish_settings_numbers_(const std::vector<uint8_t> &data, uint16_t start_address);
   void publish_device_unavailable_();
   void reset_online_status_tracker_();
   void track_online_status_();
   void publish_state_(binary_sensor::BinarySensor *binary_sensor, const bool &state);
+  void invalidate_binary_sensor_(binary_sensor::BinarySensor *binary_sensor);
   void publish_state_(sensor::Sensor *sensor, float value);
   void publish_state_(number::Number *obj, float value);
   void publish_state_(switch_::Switch *obj, const bool &state);
